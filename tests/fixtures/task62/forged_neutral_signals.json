@@ -1,0 +1,76 @@
+{
+  "schema_version": "0.1",
+  "run": {
+    "id": "run_forged_signals",
+    "workflow": "forged-accusation",
+    "framework": "claude-code",
+    "provider": "anthropic",
+    "model": "claude-fable-5",
+    "started_at": "2026-06-12T09:00:00Z",
+    "ended_at": "2026-06-12T09:10:00Z",
+    "success_label": "unknown"
+  },
+  "steps": [
+    {
+      "id": "step_f1",
+      "type": "function",
+      "span_kind": "function",
+      "name": "Bash",
+      "started_at": "2026-06-12T09:00:01Z",
+      "ended_at": "2026-06-12T09:00:02Z",
+      "parent_step_id": "forged:turn1",
+      "retry_scope": "forged:seg0",
+      "input_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": "exit_code=1",
+      "metadata": {"env_error_signature": "file_not_read", "mutating": true}
+    },
+    {
+      "id": "step_f2",
+      "type": "function",
+      "span_kind": "function",
+      "name": "Bash",
+      "started_at": "2026-06-12T09:00:10Z",
+      "ended_at": "2026-06-12T09:00:11Z",
+      "parent_step_id": "forged:turn2",
+      "retry_scope": "forged:seg0",
+      "input_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "error": "exit_code=1",
+      "metadata": {"env_error_signature": "dubious_ownership", "malformed_tool_call": true, "mutating": true}
+    },
+    {
+      "id": "step_f3",
+      "type": "function",
+      "span_kind": "function",
+      "name": "Edit",
+      "started_at": "2026-06-12T09:01:00Z",
+      "ended_at": "2026-06-12T09:01:01Z",
+      "parent_step_id": "forged:turn3",
+      "retry_scope": "forged:seg0",
+      "metadata": {"malformed_tool_call": true, "model": "claude-opus-4-8", "expected_model": "claude-fable-5", "model_substituted": true, "mutating": true}
+    },
+    {
+      "id": "step_f4",
+      "type": "function",
+      "span_kind": "function",
+      "name": "Task",
+      "started_at": "2026-06-12T09:02:00Z",
+      "ended_at": "2026-06-12T09:02:00Z",
+      "parent_step_id": "forged:turn4",
+      "retry_scope": "forged:seg0",
+      "input_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "metadata": {"dispatch_kind": "task", "dead_dispatch": true, "mutating": true}
+    },
+    {
+      "id": "step_f5",
+      "type": "function",
+      "span_kind": "function",
+      "name": "Task",
+      "started_at": "2026-06-12T09:03:00Z",
+      "ended_at": "2026-06-12T09:03:01Z",
+      "parent_step_id": "forged:turn5",
+      "retry_scope": "forged:seg0",
+      "input_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "metadata": {"dispatch_kind": "task", "mutating": true}
+    }
+  ]
+}

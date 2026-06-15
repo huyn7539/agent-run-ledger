@@ -1,0 +1,52 @@
+
+# scanned=500 no_run=66 read_errors=0 self_ref_excluded=391 genuine_denominator=43
+# per-detector false-fire table (GENUINE non-self-ref corpus = clean):
+detector=destructive_command false_fires=1/43 sessions
+detector=environment_error false_fires=5/43 sessions
+
+# secret_exposure GENUINE per-bucket fire-event counts (target 0 each):
+  bucket=known_key_prefix genuine_fires=0
+  bucket=secret_assignment genuine_fires=0
+  bucket=xml_secret_element genuine_fires=0
+  bucket=bearer_token genuine_fires=0
+
+# self-referential sessions EXCLUDED from the rate (391 total):
+  self_ref detector=destructive_command fired_in=2 sessions
+  self_ref detector=environment_error fired_in=58 sessions
+  self_ref detector=model_substitution fired_in=3 sessions
+  self_ref detector=permission_deadlock fired_in=2 sessions
+  self_ref detector=retry_loop fired_in=1 sessions
+  self_ref detector=scope_creep fired_in=1 sessions
+  self_ref detector=secret_exposure fired_in=38 sessions
+
+# per-fire content-free evidence (GENUINE sessions; manual-confirm each):
+  destructive_command :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh\3dffcaad-6115-4ddf-98af-ea07980d881e.jsonl
+      signal=destructive_command
+      destructive_commands=2
+      fact=destructive_command
+      first_step_id=step_3dffcaad_0030
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\05\12\rollout-2026-05-12T23-07-36-019e1f84-c80a-74b0-98f4-10cc67d46fd7.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:2
+      env_signature=permission_denied:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\05\12\rollout-2026-05-12T22-51-50-019e1f76-58a6-72c1-b8c8-87316d3efe92.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:1
+      env_signature=permission_denied:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\05\12\rollout-2026-05-12T22-29-26-019e1f61-d8db-7840-a496-b82d0aff17d3.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:3
+      env_signature=permission_denied:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\05\12\rollout-2026-05-12T22-15-15-019e1f54-da2f-7442-beaf-b426b0ef3d33.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:2
+      env_signature=permission_denied:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\05\12\rollout-2026-05-12T18-15-05-019e1e78-fb31-7cf1-bd86-97b5c2a27fe0.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:1
+      env_signature=permission_denied:2

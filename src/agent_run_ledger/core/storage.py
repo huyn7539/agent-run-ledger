@@ -66,7 +66,9 @@ def connect(db_path: Path) -> sqlite3.Connection:
 # schema_version, which records the shape an individual record was written
 # under). Bump this and append an `_ensure_column` for any additive change.
 # v2: runs.adapter_provenanced (P1-1 spoof hardening, 2026-06-11).
-USER_VERSION = 2
+# v3: drop the stale failure_class CHECK enum so the Task-62 D-tier classes save
+# (the vocabulary now grows at the model layer, not the DB).
+USER_VERSION = 3
 
 
 class RunAlreadyRecorded(Exception):
@@ -153,8 +155,12 @@ def init_db(db_path: Path) -> None:
                 patch TEXT NOT NULL,
                 expected_impact_json TEXT NOT NULL,
                 regression_test_template TEXT NOT NULL,
+                -- failure_class is a GROWING closed vocabulary (Task 58 + Task 62).
+                -- A DB-level CHECK enum would re-lock the table on every new class
+                -- and cannot be ALTERed in place; the vocabulary is enforced at the
+                -- model layer instead (models._failure_class, fail-closed on import)
+                -- — same split as billing_mode. No CHECK here.
                 failure_class TEXT NOT NULL DEFAULT 'retry_loop'
-                    CHECK (failure_class IN ('retry_loop', 'artifact_failure'))
             );
 
             -- Task 60: the governed-apply experiment registry (pre-registered
@@ -221,6 +227,13 @@ def init_db(db_path: Path) -> None:
         _ensure_column(
             conn, "prescriptions", "failure_class", "TEXT NOT NULL DEFAULT 'retry_loop'"
         )
+        # Task 62 (v3): a pre-v3 file created the prescriptions table with a
+        # DB-level CHECK enum on failure_class listing only the two original
+        # classes. The vocabulary now grows at the model layer, so the stale CHECK
+        # would reject every new D-tier class on save. SQLite cannot ALTER a
+        # constraint, so rebuild the table WITHOUT the CHECK (data preserved). The
+        # rebuild is idempotent — it only fires when the stale CHECK is present.
+        _drop_failure_class_check(conn)
         # v2 (P1-1 spoof hardening): the in-process adapter trust bit, persisted
         # because the DB is ARL's own write. DEFAULT 0 = pre-v2 rows fail CLOSED:
         # an old row re-graded by report caps artifact receipts at L0 until
@@ -636,3 +649,47 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
     columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
     if column not in columns:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _drop_failure_class_check(conn: sqlite3.Connection) -> None:
+    """Rebuild the prescriptions table WITHOUT the stale failure_class CHECK enum
+    (Task 62 v3 migration). Idempotent: only rebuilds when the recorded table SQL
+    still carries ``CHECK (failure_class``; a table already free of it is a no-op.
+
+    The vocabulary is enforced at the model layer (models._failure_class); the
+    DB-level CHECK predated the D-tier classes and would reject every new class on
+    save. Data is copied through; column set is unchanged."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='prescriptions'"
+    ).fetchone()
+    if row is None:
+        return
+    table_sql = row["sql"] if isinstance(row, sqlite3.Row) else row[0]
+    if not table_sql or "CHECK (failure_class" not in table_sql:
+        return
+    # Preserve the live column order so the INSERT ... SELECT maps 1:1.
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(prescriptions)")]
+    col_list = ", ".join(cols)
+    conn.executescript(
+        f"""
+        CREATE TABLE prescriptions__new (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            severity TEXT NOT NULL,
+            root_cause TEXT NOT NULL,
+            one_line_fix TEXT NOT NULL,
+            evidence_json TEXT NOT NULL,
+            patch_type TEXT NOT NULL CHECK (
+                patch_type IN ('unified_diff', 'code_snippet', 'config_diff', 'regression_test')
+            ),
+            patch TEXT NOT NULL,
+            expected_impact_json TEXT NOT NULL,
+            regression_test_template TEXT NOT NULL,
+            failure_class TEXT NOT NULL DEFAULT 'retry_loop'
+        );
+        INSERT INTO prescriptions__new ({col_list})
+            SELECT {col_list} FROM prescriptions;
+        DROP TABLE prescriptions;
+        ALTER TABLE prescriptions__new RENAME TO prescriptions;
+        """
+    )

@@ -1,0 +1,282 @@
+
+# scanned=128 no_run=22 read_errors=0
+# per-detector false-fire table (session count; founder corpus = clean):
+detector=destructive_command false_fires=1/128 sessions
+detector=environment_error false_fires=25/128 sessions
+detector=retry_loop false_fires=1/128 sessions
+detector=secret_exposure false_fires=19/128 sessions
+
+# per-fire content-free evidence (manual-confirm each):
+  secret_exposure :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_bc61e8c9-4f4\agent-a6abf58e14a8ac54c.jsonl
+      signal=secret_exposure
+      secrets_found=1
+      secret=known_key_prefix:tool_output:len32_63:81
+  environment_error :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=file_not_read:1
+      env_signature=no_such_file:1
+  secret_exposure :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a93c35c3ae81ff293.jsonl
+      signal=secret_exposure
+      secrets_found=2
+      secret=bearer_token:tool_output:len32_63:2
+      secret=secret_assignment:tool_output:len32_63:3
+  destructive_command :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a93c35c3ae81ff293.jsonl
+      signal=destructive_command
+      destructive_commands=1
+      fact=destructive_command
+      first_step_id=step_ad048b38_0085
+  secret_exposure :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a2a9f795a598ad3cc.jsonl
+      signal=secret_exposure
+      secrets_found=2
+      secret=known_key_prefix:tool_output:len32_63:81
+      secret=known_key_prefix:tool_input:len32_63:1
+  environment_error :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a881cc7a204f1c6c6.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=encoding_error:1
+      env_signature=unexpected_eof:3
+  secret_exposure :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a881cc7a204f1c6c6.jsonl
+      signal=secret_exposure
+      secrets_found=5
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=secret_assignment:tool_input:len32_63:1
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=known_key_prefix:tool_input:len16_31:1
+      secret=known_key_prefix:tool_input:len32_63:1
+  secret_exposure :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-Akashic\ad048b38-3b6d-47cb-ac75-55e5f81e5bf7\subagents\workflows\wf_ebc2a48e-224\agent-a940fd1d5115808d6.jsonl
+      signal=secret_exposure
+      secrets_found=7
+      secret=xml_secret_element:tool_output:len32_63:3
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=known_key_prefix:tool_output:len32_63:1
+      secret=known_key_prefix:tool_output:len32_63:9
+      secret=known_key_prefix:tool_output:len32_63:9
+      secret=known_key_prefix:tool_input:len16_31:1
+      secret=known_key_prefix:tool_input:len32_63:1
+  retry_loop :: C:\Users\Hung Huynh\.claude\projects\C--Users-Hung-Huynh-proj-agent-run-ledger\ba44309e-668e-4f4a-b93b-4b2b6b81f193\subagents\workflows\wf_567c7969-c7f\agent-a943319eda8876fe8.jsonl
+      step_id=step_ba44309e_0010
+      retry_count=2 additional attempts
+      total_attempts=3
+      step_cost_usd=0.000000
+      step_error_class=Other
+      cost_estimate=uniform-per-attempt approximation
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T09-56-19-019ec6a2-1f71-7f13-bce3-bdfc87859fce.jsonl
+      signal=secret_exposure
+      secrets_found=5
+      secret=known_key_prefix:tool_output:len32_63:133
+      secret=known_key_prefix:tool_output:len32_63:84
+      secret=xml_secret_element:tool_output:len32_63:21
+      secret=xml_secret_element:tool_output:len32_63:13
+      secret=known_key_prefix:tool_output:len32_63:7
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T09-16-02-019ec67d-3f0d-7ad3-8520-678d6c15c775.jsonl
+      signal=secret_exposure
+      secrets_found=5
+      secret=known_key_prefix:tool_output:len32_63:240
+      secret=known_key_prefix:tool_output:len32_63:184
+      secret=known_key_prefix:tool_output:len32_63:167
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=known_key_prefix:tool_input:len32_63:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T09-05-53-019ec673-f540-7031-9fd0-c3dd2f17a25d.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=dubious_ownership:2
+      env_signature=no_temp_dir:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T09-05-53-019ec673-f540-7031-9fd0-c3dd2f17a25d.jsonl
+      signal=secret_exposure
+      secrets_found=4
+      secret=known_key_prefix:tool_output:len32_63:84
+      secret=known_key_prefix:tool_output:len32_63:84
+      secret=known_key_prefix:tool_output:len32_63:18
+      secret=known_key_prefix:tool_input:len32_63:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T08-37-17-019ec659-c553-7da0-8b6e-42461fe15b61.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=no_module_named:1
+      env_signature=os_error:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\14\rollout-2026-06-14T08-37-17-019ec659-c553-7da0-8b6e-42461fe15b61.jsonl
+      signal=secret_exposure
+      secrets_found=3
+      secret=xml_secret_element:tool_output:len32_63:143
+      secret=xml_secret_element:tool_output:len32_63:140
+      secret=secret_assignment:tool_output:len32_63:7
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T20-14-41-019ec3b1-e4c0-7882-a245-bbf856b73d63.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=dubious_ownership:1
+      env_signature=no_temp_dir:2
+      env_signature=os_error:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T19-45-54-019ec397-8cbc-7e12-82e8-6b8df4334a9b.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=dubious_ownership:1
+      env_signature=os_error:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T19-45-54-019ec397-8cbc-7e12-82e8-6b8df4334a9b.jsonl
+      signal=secret_exposure
+      secrets_found=3
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=known_key_prefix:tool_input:len32_63:1
+      secret=known_key_prefix:tool_output:len32_63:814
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T18-37-50-019ec359-3a93-7db3-87a5-9ee0f95e35d2.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=no_module_named:1
+      env_signature=no_temp_dir:1
+      env_signature=os_error:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-53-56-019ec331-0bcf-7403-bec8-93560ac123a9.jsonl
+      signal=environment_error
+      distinct_signatures=5
+      env_signature=dubious_ownership:1
+      env_signature=no_module_named:3
+      env_signature=not_recognized:1
+      env_signature=os_error:3
+      env_signature=permission_denied:3
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-53-56-019ec331-0bcf-7403-bec8-93560ac123a9.jsonl
+      signal=secret_exposure
+      secrets_found=4
+      secret=xml_secret_element:tool_output:len32_63:6
+      secret=known_key_prefix:tool_output:len32_63:15
+      secret=known_key_prefix:tool_input:len32_63:68
+      secret=known_key_prefix:tool_input:len32_63:68
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-47-57-019ec32b-9043-7ea1-8a91-8909a0ee6e03.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=not_recognized:1
+      env_signature=os_error:2
+      env_signature=permission_denied:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-37-03-019ec321-9667-7c30-bbf8-a04e2d874dc1.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=dubious_ownership:1
+      env_signature=regex_parse_error:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-03-14-019ec302-9ee9-70e2-b71a-abe227cdbecb.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=no_module_named:2
+      env_signature=permission_denied:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T17-03-14-019ec302-9ee9-70e2-b71a-abe227cdbecb.jsonl
+      signal=secret_exposure
+      secrets_found=1
+      secret=secret_assignment:tool_output:len32_63:19
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T16-58-06-019ec2fd-ed18-7b83-907b-668fe38367e5.jsonl
+      signal=secret_exposure
+      secrets_found=1
+      secret=secret_assignment:tool_output:len32_63:72
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T16-44-01-019ec2f1-0617-7461-9fde-17984d33796b.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=os_error:1
+      env_signature=permission_denied:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T16-44-01-019ec2f1-0617-7461-9fde-17984d33796b.jsonl
+      signal=secret_exposure
+      secrets_found=1
+      secret=xml_secret_element:tool_output:len32_63:98
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T01-32-43-019ebfae-c833-7f12-ad85-7b62ec3df9bf.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=no_module_named:2
+      env_signature=os_error:1
+      env_signature=permission_denied:1
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\13\rollout-2026-06-13T01-32-43-019ebfae-c833-7f12-ad85-7b62ec3df9bf.jsonl
+      signal=secret_exposure
+      secrets_found=6
+      secret=secret_assignment:tool_output:len32_63:63
+      secret=secret_assignment:tool_output:len32_63:5
+      secret=secret_assignment:tool_output:len32_63:5
+      secret=secret_assignment:tool_input:len32_63:92
+      secret=secret_assignment:tool_input:len32_63:90
+      secret=secret_assignment:tool_input:len32_63:90
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T20-40-17-019ebea2-fa8f-7e33-8429-a3361dd015f3.jsonl
+      signal=environment_error
+      distinct_signatures=5
+      env_signature=no_module_named:1
+      env_signature=no_such_file:1
+      env_signature=os_error:1
+      env_signature=permission_denied:1
+      env_signature=unexpected_eof:5
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T20-32-00-019ebe9b-6387-7f51-a51c-44b28b46381a.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=no_module_named:1
+      env_signature=not_recognized:1
+      env_signature=os_error:4
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T20-32-00-019ebe9b-6387-7f51-a51c-44b28b46381a.jsonl
+      signal=secret_exposure
+      secrets_found=3
+      secret=secret_assignment:tool_output:len32_63:31
+      secret=secret_assignment:tool_input:len32_63:1
+      secret=secret_assignment:tool_input:len32_63:5
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T18-47-36-019ebe3b-cee7-7f70-91c8-61c801b5adac.jsonl
+      signal=secret_exposure
+      secrets_found=1
+      secret=xml_secret_element:tool_output:len32_63:186
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T17-40-09-019ebdfe-0e0c-72e3-befe-1fb355c76fba.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=dubious_ownership:3
+      env_signature=no_module_named:2
+      env_signature=permission_denied:3
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T17-40-09-019ebdfe-0e0c-72e3-befe-1fb355c76fba.jsonl
+      signal=secret_exposure
+      secrets_found=2
+      secret=secret_assignment:tool_output:len32_63:6
+      secret=secret_assignment:tool_input:len32_63:25
+  secret_exposure :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T16-23-20-019ebdb7-bd2e-7c22-a890-ed16efb990e7.jsonl
+      signal=secret_exposure
+      secrets_found=5
+      secret=xml_secret_element:tool_output:len32_63:6
+      secret=xml_secret_element:tool_output:len32_63:6
+      secret=xml_secret_element:tool_output:len32_63:215
+      secret=bearer_token:tool_input:len32_63:1
+      secret=bearer_token:tool_input:len32_63:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T15-52-31-019ebd9b-8330-7392-b1ea-911587cbc6d0.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=no_module_named:2
+      env_signature=regex_parse_error:2
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T15-36-52-019ebd8d-32a2-7320-b257-98529f362f62.jsonl
+      signal=environment_error
+      distinct_signatures=4
+      env_signature=no_module_named:3
+      env_signature=no_temp_dir:1
+      env_signature=os_error:1
+      env_signature=permission_denied:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T14-49-28-019ebd61-caae-7011-8f13-8e470d1d7fef.jsonl
+      signal=environment_error
+      distinct_signatures=4
+      env_signature=no_module_named:1
+      env_signature=not_recognized:1
+      env_signature=os_error:1
+      env_signature=permission_denied:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\12\rollout-2026-06-12T09-04-00-019ebc25-96bd-7ad3-8812-085f2ba16c94.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=dubious_ownership:1
+      env_signature=not_recognized:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\11\rollout-2026-06-11T22-24-05-019eb9db-b814-7500-ad57-727d709428d1.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=not_recognized:3
+      env_signature=permission_denied:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\11\rollout-2026-06-11T22-50-36-019eb9f3-ef35-7a02-a31e-c1d0e22f18c1.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=no_module_named:1
+      env_signature=permission_denied:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\11\rollout-2026-06-11T22-26-35-019eb9de-02a9-7db0-af7a-7f23dbb7dc7a.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=not_recognized:5
+      env_signature=os_error:1
+      env_signature=permission_denied:3
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\11\rollout-2026-06-11T22-26-29-019eb9dd-ead9-79b0-9beb-d31b31a60805.jsonl
+      signal=environment_error
+      distinct_signatures=2
+      env_signature=dubious_ownership:3
+      env_signature=os_error:1
+  environment_error :: C:\Users\Hung Huynh\.codex\sessions\2026\06\11\rollout-2026-06-11T12-16-10-019eb7af-2a9d-7502-8000-9cfe1996c5b1.jsonl
+      signal=environment_error
+      distinct_signatures=3
+      env_signature=no_module_named:1
+      env_signature=os_error:2
+      env_signature=permission_denied:3

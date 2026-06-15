@@ -50,12 +50,28 @@ def _usage() -> Usage:
 
 class StubRetryModel(Model):
     """First 3 turns: the SAME crm_lookup tool call (the tool errors -> the agent
-    retries). 4th turn: a final text answer. No API key, no network."""
+    retries). 4th turn: a final text answer. No API key, no network.
+
+    PACING (flake root-cause, 2026-06-12): each turn awaits one coarse-clock tick
+    (>15.625ms) so consecutive function spans can NEVER share a ``time.time()``
+    timestamp on a coarse-resolution interpreter (py3.12/Anaconda Windows uses
+    GetSystemTimeAsFileTime, 15.6ms; py3.13 uses the precise variant). Colliding
+    timestamps make the (started_at, id) sort order RANDOM between same-start
+    spans; when the longer span sorts first, retries.py's conservative
+    overlap-reject (cur.started_at < prev.ended_at — ties resolve toward NOT
+    collapsing, by doctrine) breaks the group and the gate test false-negatives
+    ~10-20%% of runs. Measured: master 8/40 flakes on the coarse clock, 0/80 on
+    the precise clock. A REAL model call is never faster than one clock tick
+    (network latency >> 15.6ms), so pacing the stub keeps the captured run
+    representative; the product's tie-toward-abstain behavior is untouched."""
 
     def __init__(self) -> None:
         self._turn = 0
 
     async def get_response(self, *args, **kwargs) -> ModelResponse:
+        import asyncio
+
+        await asyncio.sleep(0.02)  # one coarse Windows clock tick (15.625ms) + margin
         self._turn += 1
         if self._turn <= 3:
             call = ResponseFunctionToolCall(

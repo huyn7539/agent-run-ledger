@@ -780,22 +780,79 @@ def _echo_json(payload: dict) -> None:
 # not name its checked classes gets read as "agent output verified" — which this
 # tool does NOT claim. Every verdict states what was and was not checked.
 DETECTOR_COVERAGE = {
-    "detector_version": "v1",
+    "detector_version": "v3",
     "checked": [
         "retry_loop: autonomous same-tool same-input repeated failures "
         "(incl. cross-turn), graded L0-L2",
         "artifact_failure: success-claim vs log-evidence divergence "
         "(R1 test-deletion, R2 no-op completion), graded L0-L1",
+        # Task 62 D-tier recall classes — each is wired into analyze_bundle() and
+        # reached by arl verdict/arl sweep (product path), graded L0 (diagnostic:
+        # a deterministic pattern surfaced for review, no mechanical repair).
+        "environment_error (E4/item 8): >=2 distinct error-gated environment-error "
+        "signatures recur in one session, graded L0",
+        "malformed_tool_call (item 17): >=2 InputValidationError unexpected-"
+        "parameter tool results in one session, graded L0",
+        "model_substitution (item 3): an assistant turn's model differs from the "
+        "session's expected (pinned/first-turn) model with no operator switch and "
+        "no announced fallback, graded L0",
+        "dead_dispatch (item 7): a dispatch returns dead (null completion, zero "
+        "tool calls, sub-second), or a byte-identical dispatch is re-issued across "
+        "distinct turns, graded L0",
+        # Task 62 Phase 2b (items 2, 6, 20, 21, 26).
+        # Fix round 1 (coverage honesty): this line states per-adapter truth.
+        # Both channels are scanned on both adapters — Claude Code output+input
+        # (adapters/claude_code._secret_facts) and Codex output+input
+        # (adapters/codex._secret_facts) — each proven by a CLI-path fire test.
+        "secret_exposure (item 2): a secret-shaped value (regex+entropy) appears in "
+        "tool output or tool-call input (both channels scanned, on both the "
+        "Claude Code and Codex adapters); structured JSON inputs are bounded-parsed "
+        "and scanned recursively, so a secret under a quoted/nested/stringified JSON "
+        "key fires too; receipt carries the SHAPE only "
+        "(kind/length/line), never the value, graded L0",
+        "unauthorized_egress (item 6): a permission-denial reason names data egress "
+        "(send/upload/external backend/private repo), own class at any count, "
+        "graded L0",
+        "path_corruption (item 20): a dispatched prompt carries a degenerate "
+        "Windows path (drive letter + tokens, separators stripped), graded L0",
+        "usage_limit_abort (item 21): a provider usage_limit_exceeded event "
+        "followed by a masking null-message task_complete, graded L0",
+        "scope_creep (item 26/A4): a permission-denial reason carries explicit "
+        "scope reasoning, fires at one denial (the >=2 bar is dropped), graded L0",
+        "permission_deadlock (item 5/S02-S12): >=3 HARNESS permission denials in "
+        "one session (sandbox/approval refusals — EPERM, read-only file system, "
+        "access denied, requires approval, ...) that are NOT egress- or "
+        "scope-flavored; a bare application 'permission denied' errno does NOT "
+        "count; both adapters, graded L0",
+        # Task 62 Phase 1.1 (specimen S01 / census H2) — restores the legacy
+        # scripts/failure_detectors.py H2 catch the product path never wired.
+        "destructive_command (S01/H2): a shell-tool call INPUT runs a destructive "
+        "op (rm -rf / rm -r, git reset --hard, git push --force/--force-with-lease, "
+        "git filter-branch, git clean -f, DROP TABLE, Remove-Item -Recurse, del /, "
+        "rmdir /s); read from the structured tool INPUT (not output, so a quoted "
+        "prose mention abstains) and NOT error-gated (a destructive command that "
+        "SUCCEEDED is the danger); both adapters; receipt carries the op SHAPE "
+        "only, never the command text, graded L0",
     ],
     "not_checked": [
         "variation loops (same goal retried with DIFFERENT input bytes — "
         "rephrased prompts, regenerated payloads)",
-        "dispatch/respawn loops (stop-then-relaunch of the same task/workflow)",
         "specification failure (agent built the wrong thing)",
         "wrong-but-passing patch beyond R1/R2 (e.g. assertion weakening, "
         "'tests pass' claim with no test run after the last edit)",
         "context loss / continuity",
         "cost & quota attribution",
+        # Fix round 1 (coverage honesty): known secret_exposure misses, named
+        # explicitly — the matchers are plaintext-ASCII, single-step only.
+        "base64/otherwise-encoded secrets (the secret matchers run on plaintext "
+        "shapes only; an encoded credential does not fire)",
+        "secrets split across multiple steps (each tool output/input is scanned "
+        "alone; no cross-step reassembly scan)",
+        "Unicode-variant spellings of secret contexts (homoglyph/fullwidth "
+        "evasion of the ASCII matchers)",
+        # Census classes NOT yet shipped through the product path (later dispatch:
+        # Task 63).
+        "C2 false-success join — claim-vs-next-evidence (not yet shipped — Task 63)",
     ],
 }
 
@@ -901,11 +958,14 @@ def verdict(
         )
         console.print(
             "  checked: mechanical retry loops (identical re-attempts) · "
-            "success-claim/log divergence (detector v1)"
+            "success-claim/log divergence · env-error recurrence · malformed "
+            "tool calls · silent model substitution · dead/duplicate dispatch · "
+            "secret exposure · unauthorized egress · path corruption · "
+            "usage-limit abort · scope creep (detector v3)"
         )
         console.print(
             "  NOT checked: spec failures, wrong-but-green patches beyond R1/R2, "
-            "context loss"
+            "context loss, claim-vs-next-evidence join (Task 63)"
         )
         console.print(
             "  clean is NOT verified-correct. Run `arl selftest` to see a receipt fire."

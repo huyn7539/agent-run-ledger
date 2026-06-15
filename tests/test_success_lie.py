@@ -523,8 +523,65 @@ def test_artifact_prescription_with_no_rule_grades_l0() -> None:
 
 
 def test_failure_classes_is_a_closed_vocabulary() -> None:
-    assert FAILURE_CLASSES == ("retry_loop", "artifact_failure")
+    # Task 62 extended the closed vocabulary with the D-tier recall classes. The
+    # pin still BITES (any further addition forces a review here); it now names the
+    # reviewed full set.
+    assert FAILURE_CLASSES == (
+        "retry_loop",
+        "artifact_failure",
+        "environment_error",
+        "malformed_tool_call",
+        "model_substitution",
+        "dead_dispatch",
+        # Task 62 Phase 2b
+        "secret_exposure",
+        "unauthorized_egress",
+        "path_corruption",
+        "usage_limit_abort",
+        "scope_creep",
+        # Task 62 Phase 1.2 (census item 5 / specimens S02-S12)
+        "permission_deadlock",
+        # Task 62 Phase 1.1 (specimen S01 / census H2)
+        "destructive_command",
+    )
     assert "artifact_failure" in OBSERVED_FAILURES
+
+
+def test_failure_classes_is_order_independent_across_import_orders() -> None:
+    """Rule-5-style guard (Phase 0b): FAILURE_CLASSES must be IDENTICAL regardless of
+    the order in which the detector / adapter modules are imported. The closed-vocab
+    pin above asserts the exact ordered tuple; this guard proves that order is a
+    STATIC property of models.py, not a side effect of import/registration order
+    (the Defect-3 test-pollution class — a module-level mutation that reordered the
+    tuple by import sequence). Importing detectors in two opposite orders in fresh
+    subprocesses must yield the same tuple, byte-for-byte."""
+    import subprocess
+    import sys
+
+    order_a = (
+        "import agent_run_ledger.adapters._facts as _f;"
+        "import agent_run_ledger.adapters.claude_code as _c;"
+        "import agent_run_ledger.adapters.codex as _x;"
+        "import agent_run_ledger.core.signals as _s;"
+        "from agent_run_ledger.core.models import FAILURE_CLASSES;"
+        "print('|'.join(FAILURE_CLASSES))"
+    )
+    order_b = (
+        "import agent_run_ledger.core.signals as _s;"
+        "import agent_run_ledger.adapters.codex as _x;"
+        "import agent_run_ledger.adapters.claude_code as _c;"
+        "import agent_run_ledger.adapters._facts as _f;"
+        "from agent_run_ledger.core.models import FAILURE_CLASSES;"
+        "print('|'.join(FAILURE_CLASSES))"
+    )
+    out_a = subprocess.run(
+        [sys.executable, "-c", order_a], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    out_b = subprocess.run(
+        [sys.executable, "-c", order_b], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert out_a == out_b
+    assert out_a == "|".join(FAILURE_CLASSES)
 
 
 def test_unknown_failure_class_fails_closed() -> None:

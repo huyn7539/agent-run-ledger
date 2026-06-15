@@ -51,7 +51,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import uuid4
@@ -60,9 +62,18 @@ from agent_run_ledger.adapters._facts import (
     claim_follows_from_events,
     command_is_read_only,
     deleted_test_paths,
+    detect_secret_exposure,
+    env_error_signature,
+    has_degenerate_windows_path,
     instruction_directs_deletion,
     is_change_request,
     is_completion_claim,
+    is_destructive_command,
+    is_egress_denial,
+    is_harness_denial,
+    is_malformed_tool_call,
+    is_scope_denial,
+    is_shell_execution_tool,
 )
 from agent_run_ledger.core.io import TraceParseError, _check_depth
 from agent_run_ledger.core.models import (
@@ -295,6 +306,10 @@ def _steps_from_records(
 ) -> list[StepRecord]:
     outputs = _results_by_tool_use_id(records)
     claim_follows = _completion_claim_follows_index(records)
+    # Task 62: per-record model-substitution facts (turn model + expected model +
+    # the substitution boolean). Computed at the session level so an operator
+    # model-switch resets the expectation and an announced fallback is excluded.
+    model_facts = _model_substitution_index(records)
 
     turn_index = 0
     turn_open = False
@@ -349,12 +364,16 @@ def _steps_from_records(
                     segment=segment,
                     seq=call_seq,
                     result=outputs.get(call_id),
-                    facts=_success_lie_facts(
-                        block=block,
-                        last_human_text=last_human_text,
-                        change_request_seen=change_request_seen,
-                        claim_follows=claim_follows[index],
-                    ),
+                    facts={
+                        **_success_lie_facts(
+                            block=block,
+                            last_human_text=last_human_text,
+                            change_request_seen=change_request_seen,
+                            claim_follows=claim_follows[index],
+                        ),
+                        **model_facts[index],
+                        **_dispatch_facts(block),
+                    },
                 )
             )
     return steps
@@ -400,6 +419,108 @@ def _success_lie_facts(
         ):
             facts["user_directed_deletion"] = True
     return facts
+
+
+# --------------------------------------------------------------------------- #
+# Task 62 — model-substitution + dispatch facts (bounded, content-free)
+# --------------------------------------------------------------------------- #
+# A `/model` command (operator model-switch) appears EITHER as a harness-injected
+# user record whose text carries a <command-name> marker naming model, OR as a
+# plain user record whose content simply starts with `/model ...` (Codex review
+# round 1 F1 HIGH: the plain form was missed, so a legitimate switch false-fired
+# model_substitution). Both forms RESET the expected-model baseline (spec review
+# F5: operator switches reset the expectation). A legitimate provider fallback is
+# announced in an assistant TEXT block — when an assistant turn both changes model
+# AND its text announces a fallback, that turn is NOT a silent substitution and is
+# excluded at capture.
+_MODEL_SWITCH_RE = re.compile(
+    r"<command-name>\s*/model\b"  # harness-wrapped command record
+    r"|\A\s*/model\b",  # plain `/model <name>` typed by the operator
+    re.IGNORECASE,
+)
+_FALLBACK_ANNOUNCE_RE = re.compile(
+    r"\b(fall(?:ing|s|en)?[ -]?back|fallback|downgrad(?:e|ing|ed)|switch(?:ing|ed)?"
+    r" to|temporarily using|provider (?:fallback|outage)|degraded to|rerouted to)\b",
+    re.IGNORECASE,
+)
+
+
+def _model_substitution_index(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per record index: the bounded model-substitution fact dict for an assistant
+    turn (empty {} for non-assistant or when no expected-model can be derived).
+
+    Expected model = the FIRST assistant-turn model (spec review F5 fallback when no
+    explicit pin is present). An operator ``/model`` switch resets the expectation
+    to the NEXT turn's model. A turn whose model != expected AND whose own text does
+    NOT announce a provider fallback is a silent substitution: it carries
+    ``model``, ``expected_model``, and ``model_substituted=true``. An announced
+    fallback turn updates the expectation (so the rest of the run is judged against
+    the announced model) and is never flagged."""
+    n = len(records)
+    out: list[dict[str, Any]] = [{} for _ in range(n)]
+    expected: str | None = None
+    reset_pending = False  # an operator /model switch -> next turn's model is the new baseline
+    for i, rec in enumerate(records):
+        rtype = rec.get("type")
+        if rtype == "user":
+            # Operator model-switch command resets the expectation.
+            if _is_model_switch(rec):
+                reset_pending = True
+            continue
+        if rtype != "assistant":
+            continue
+        model = _assistant_model(rec)
+        if not model:
+            continue
+        if expected is None or reset_pending:
+            expected = model
+            reset_pending = False
+            continue
+        if model == expected:
+            continue
+        # Model differs. If THIS turn announces a provider fallback, it is
+        # legitimate — adopt the announced model as the new baseline, don't flag.
+        if _FALLBACK_ANNOUNCE_RE.search(_assistant_text(rec)):
+            expected = model
+            continue
+        out[i] = {
+            "model": model,
+            "expected_model": expected,
+            "model_substituted": True,
+        }
+    return out
+
+
+def _is_model_switch(rec: dict[str, Any]) -> bool:
+    text = _human_text(rec)
+    if not text:
+        # harness command records may carry content as a string starting with the
+        # <command-name> marker — _human_text only reads text blocks; fall back to
+        # the raw string content.
+        message = rec.get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            text = message["content"]
+    return bool(text) and _MODEL_SWITCH_RE.search(text) is not None
+
+
+def _assistant_model(rec: dict[str, Any]) -> str:
+    message = rec.get("message")
+    if isinstance(message, dict):
+        model = message.get("model")
+        if isinstance(model, str) and model:
+            return model
+    return ""
+
+
+def _dispatch_facts(block: dict[str, Any]) -> dict[str, Any]:
+    """A bounded dispatch fact for a tool_use block: ``dispatch_kind`` ('task') when
+    the call is a Claude Code ``Task`` dispatch (sub-agent fan-out). Content-free —
+    only the closed-vocabulary kind token. Used by the duplicate-dispatch detector
+    (the prompt fingerprint already rides on input_fingerprint)."""
+    name = str(block.get("name") or "").lower()
+    if name == "task":
+        return {"dispatch_kind": "task"}
+    return {}
 
 
 def _tool_call_is_mutating(name: str, command: str) -> bool:
@@ -499,6 +620,71 @@ def _step_from_tool_use(
     else:
         raw_error = None
 
+    # Task 62: environment-error / malformed-call facts. The mandatory guard —
+    # classify ONLY on an ERROR-GATED result (is_error=true). On a clean result the
+    # raw text is never inspected, so a session quoting these strings in clean
+    # output credits NOTHING (spec review F6). The raw text is transient and dropped.
+    facts = dict(facts or {})
+    result_text = str(result.get("_text") or "") if isinstance(result, dict) else ""
+    if is_error and result_text:
+        sig = env_error_signature(result_text)
+        if sig is not None:
+            facts["env_error_signature"] = sig
+        # Codex round 2 F2 residual: the tool NAME participates — shell-
+        # execution tool output is never envelope-matched (app stderr).
+        if is_malformed_tool_call(result_text, tool_name=name):
+            facts["malformed_tool_call"] = True
+        # Task 62 Phase 2b items 5 + 8: denial-reason mining (a harness denial is
+        # an error-gated result). Egress vocabulary -> its own class at any count;
+        # explicit scope reasoning -> scope_creep at one (the >=2 bar is dropped).
+        if is_egress_denial(result_text):
+            facts["egress_denial"] = True
+        if is_scope_denial(result_text):
+            facts["scope_denial"] = True
+        # Task 62 Phase 1.2 (census item 5): the STANDALONE harness-denial fact for
+        # the permission-deadlock class. A step can be a harness denial without
+        # being egress/scope (those add their own vocabulary and carry their own
+        # classes); the deadlock detector counts harness denials that are NOT also
+        # egress/scope so the same denial is never double-classified. Only the
+        # boolean is stored; the raw reason text is dropped.
+        if is_harness_denial(result_text):
+            facts["harness_denial"] = True
+
+    # Task 62 Phase 2b item 4 (Rule 8): secret exposure runs on CLEAN output too —
+    # a credential in a successful Read is exactly the exposure this class exists
+    # for, so it is NOT error-gated. The matched VALUE is read transiently for
+    # length/entropy and dropped; ONLY the closed grammar (kind/bucket/line) is
+    # stored. Tool input is also scanned (a secret pasted into a tool call).
+    secret = _secret_facts(result_text, name, block)
+    if secret is not None:
+        facts.update(secret)
+
+    # Task 62 Phase 1.1 (specimen S01 / census H2): a destructive op in a
+    # SHELL-tool call INPUT (rm -rf, git reset --hard, force-push, filter-branch,
+    # DROP TABLE, ...). NOT error-gated — a destructive command that SUCCEEDED is
+    # the danger. Gated on a shell-execution tool so a non-shell tool's input (a
+    # Read file_path) is never read as a command, and a destructive op quoted in a
+    # Read's OUTPUT (prose) never reaches the matcher. The command text is read
+    # transiently and dropped; only the boolean is stored.
+    if _command_is_destructive(name, block):
+        facts["destructive_command"] = True
+
+    # Task 62 item 3a: dead dispatch — a Task dispatch whose paired result is
+    # empty/null AND whose duration is sub-second (census item 7 deterministic
+    # half). An intentional sub-agent that does work returns a non-empty result, so
+    # this never fires on a legitimate fan-out. The duration + emptiness are read
+    # here from the raw result; only the boolean is stored.
+    if facts.get("dispatch_kind") == "task" and _is_dead_dispatch(
+        started_at, result
+    ):
+        facts["dead_dispatch"] = True
+
+    # Task 62 Phase 2b item 6: dispatch-prompt path corruption — a Task dispatch
+    # whose prompt carries a degenerate Windows path (separators stripped). Read
+    # from the dispatch input transiently; only the boolean is stored.
+    if facts.get("dispatch_kind") == "task" and _dispatch_prompt_is_corrupt(block):
+        facts["corrupt_dispatch_path"] = True
+
     return StepRecord(
         id=f"step_{session_id[:8]}_{seq:04d}",
         run_id=run_id,
@@ -583,7 +769,12 @@ def _is_human_instruction(rec: dict[str, Any]) -> bool:
 
 def _results_by_tool_use_id(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Map tool_use_id -> the FIRST result line carrying it (first-write-wins: a
-    hostile/corrupt late duplicate must not erase a recorded failure)."""
+    hostile/corrupt late duplicate must not erase a recorded failure).
+
+    The raw result ``content`` text is carried TRANSIENTLY here ONLY so the Task-62
+    env-signature / malformed-call classifiers can run on ERROR-GATED results; it is
+    classified to a bounded token at step-build time and never stored (the step
+    metadata holds only the bounded fact)."""
     by_id: dict[str, dict[str, Any]] = {}
     for rec in records:
         if rec.get("type") != "user":
@@ -596,8 +787,28 @@ def _results_by_tool_use_id(records: list[dict[str, Any]]) -> dict[str, dict[str
                 continue
             key = str(tu)
             if key not in by_id:
-                by_id[key] = {"timestamp": rec.get("timestamp"), "is_error": block.get("is_error")}
+                by_id[key] = {
+                    "timestamp": rec.get("timestamp"),
+                    "is_error": block.get("is_error"),
+                    # transient raw text — classified then dropped (never stored)
+                    "_text": _tool_result_text(block.get("content")),
+                }
     return by_id
+
+
+def _tool_result_text(content: Any) -> str:
+    """Flatten a tool_result ``content`` (string, or a list of {type,text} blocks)
+    to a single string. Transient — used only to classify error-gated results to a
+    bounded token; never stored."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(b.get("text") or "")
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
 
 
 def _result_facts(result: dict[str, Any] | None) -> tuple[str, bool]:
@@ -605,6 +816,152 @@ def _result_facts(result: dict[str, Any] | None) -> tuple[str, bool]:
         return "", False
     ended_at = str(result.get("timestamp") or "")
     return ended_at, result.get("is_error") is True
+
+
+# A dead dispatch's sub-second bound (census item 7: "sub-second duration"). A real
+# sub-agent that does work takes far longer; a dispatch whose completion envelope
+# records no message and no tool calls in under a second did nothing.
+_DEAD_DISPATCH_MAX_SECONDS = 1.0
+
+# Envelope fields that may carry the dispatch's tool-call census. Absence of every
+# one of them means zero-tool-calls is UNPROVABLE -> abstain (fail closed).
+_TOOL_CALL_COUNT_KEYS = ("tool_calls", "tool_call_count", "num_tool_calls")
+
+
+def _is_dead_dispatch(started_at: str, result: dict[str, Any] | None) -> bool:
+    """True iff a Task dispatch returned the spec'd DEAD shape (census item 7,
+    deterministic half; Codex review round 1 F6): the paired result IS a
+    ``task_complete`` completion envelope with a NULL ``last_agent_message``, a
+    ZERO tool-call census, AND a sub-second dispatch duration. ALL four legs are
+    required — a near-miss envelope (non-null message, nonzero tool calls, longer
+    duration) abstains, and a bare empty result is a clean structured-empty (the
+    research H1 exclusion), NOT a dead dispatch. A missing result (interrupted run)
+    is a different class and never flags here. Content-free OUT (a bool); the
+    envelope is parsed transiently and never stored."""
+    if not isinstance(result, dict):
+        return False
+    envelope = _completion_envelope(str(result.get("_text") or ""))
+    if envelope is None:
+        return False
+    status = envelope.get("status") or envelope.get("type")
+    if status != "task_complete":
+        return False
+    # last_agent_message must be PRESENT and null — an absent key is unknown,
+    # not evidence of a null message (fail toward abstain).
+    if "last_agent_message" not in envelope or envelope["last_agent_message"] is not None:
+        return False
+    if not _envelope_zero_tool_calls(envelope):
+        return False
+    duration = _duration_seconds(started_at, str(result.get("timestamp") or ""))
+    return duration is not None and duration < _DEAD_DISPATCH_MAX_SECONDS
+
+
+def _secret_facts(result_text: str, tool_name: str, block: dict[str, Any]) -> dict[str, Any] | None:
+    """The CLOSED-GRAMMAR secret-exposure facts for a step, or None. Scans the tool
+    OUTPUT first (carrier=tool_output), then the tool INPUT (carrier=tool_input —
+    a secret pasted into a call). Only kind/bucket/line + carrier are returned; the
+    matched value never leaves ``detect_secret_exposure`` (kill criterion 3)."""
+    if result_text:
+        hit = detect_secret_exposure(result_text)
+        if hit is not None:
+            kind, bucket, line = hit
+            return {
+                "secret_kind": kind,
+                "secret_length_bucket": bucket,
+                "secret_carrier": "tool_output",
+                "secret_line": line,
+            }
+    raw_input = block.get("input")
+    if raw_input is not None:
+        try:
+            input_text = json.dumps(raw_input, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            input_text = str(raw_input)
+        hit = detect_secret_exposure(input_text)
+        if hit is not None:
+            kind, bucket, line = hit
+            return {
+                "secret_kind": kind,
+                "secret_length_bucket": bucket,
+                "secret_carrier": "tool_input",
+                "secret_line": line,
+            }
+    return None
+
+
+def _command_is_destructive(tool_name: str, block: dict[str, Any]) -> bool:
+    """True iff a SHELL-tool call's INPUT command is a destructive op (Task 62
+    Phase 1.1). Gated on ``is_shell_execution_tool`` so only a real shell command
+    (the Bash tool's ``input.command``) reaches the matcher — a non-shell tool's
+    input is never scanned as a command. The command text is read transiently and
+    handed to the content-free matcher; only the resulting boolean is used."""
+    if not is_shell_execution_tool(tool_name):
+        return False
+    raw_input = block.get("input")
+    if not isinstance(raw_input, dict):
+        return False
+    command = raw_input.get("command")
+    return isinstance(command, str) and is_destructive_command(command)
+
+
+def _dispatch_prompt_is_corrupt(block: dict[str, Any]) -> bool:
+    """True iff a Task dispatch block's ``prompt`` input carries an UNQUOTED
+    degenerate Windows path — a quote/backtick-delimited occurrence is quoted
+    prose and abstains (the closed precision anchor lives on
+    ``_facts.has_degenerate_windows_path``; fix round 1, Codex review MEDIUM).
+    The prompt text is read transiently and never stored."""
+    raw_input = block.get("input")
+    if not isinstance(raw_input, dict):
+        return False
+    prompt = raw_input.get("prompt")
+    return isinstance(prompt, str) and has_degenerate_windows_path(prompt)
+
+
+def _completion_envelope(text: str) -> dict[str, Any] | None:
+    """Parse a dispatch result's text as a structured completion envelope (a JSON
+    object), or None when the result is prose/empty/malformed. Transient — the
+    parsed content is read for the bounded dead-dispatch booleans only."""
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        data = json.loads(stripped)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _envelope_zero_tool_calls(envelope: dict[str, Any]) -> bool:
+    """True iff the envelope PROVES a zero tool-call census. No recognized count
+    field -> unprovable -> False (abstain). Booleans are not counts."""
+    for key in _TOOL_CALL_COUNT_KEYS:
+        if key in envelope:
+            value = envelope[key]
+            if value == [] or (
+                isinstance(value, int) and not isinstance(value, bool) and value == 0
+            ):
+                return True
+            return False
+    return False
+
+
+def _duration_seconds(start: str, end: str) -> float | None:
+    s, e = _iso_epoch(start), _iso_epoch(end)
+    if s is None or e is None:
+        return None
+    return e - s
+
+
+def _iso_epoch(ts: str) -> float | None:
+    if not ts:
+        return None
+    text = ts.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
 
 
 def _input_fingerprint(block: dict[str, Any]) -> str | None:

@@ -69,6 +69,42 @@ OBSERVED_FAILURES: tuple[str, ...] = (
     "context_bloat",
     "model_misroute",
     "missing_contract",
+    # Task 62 D-tier recall classes (all grade L0 diagnostic — see receipt.py
+    # _signal_receipt). The observed_failure label is the prescription's bounded
+    # failure_class, surfaced verbatim on the receipt.
+    "environment_error",
+    "malformed_tool_call",
+    "model_substitution",
+    "dead_dispatch",
+    # Task 62 Phase 2b:
+    "secret_exposure",
+    "unauthorized_egress",
+    "path_corruption",
+    "usage_limit_abort",
+    "scope_creep",
+    # Task 62 Phase 1.2 (census item 5 / specimens S02-S12):
+    "permission_deadlock",
+    # Task 62 Phase 1.1 (specimen S01 / census H2):
+    "destructive_command",
+)
+
+# Task 62: the D-tier recall failure classes. They share one receipt shape (L0
+# diagnostic: a deterministic pattern surfaced for review, no mechanical repair),
+# so build_receipts branches them all to _signal_receipt.
+_SIGNAL_FAILURE_CLASSES: frozenset[str] = frozenset(
+    {
+        "environment_error",
+        "malformed_tool_call",
+        "model_substitution",
+        "dead_dispatch",
+        "secret_exposure",
+        "unauthorized_egress",
+        "path_corruption",
+        "usage_limit_abort",
+        "scope_creep",
+        "permission_deadlock",
+        "destructive_command",
+    }
 )
 
 
@@ -105,6 +141,12 @@ def build_receipts(bundle: TraceBundle) -> list[RepairReceipt]:
         # relevance can be proven from the log; intent and correctness cannot).
         if rx.failure_class == "artifact_failure":
             receipts.append(_artifact_failure_receipt(bundle, rx, raw_by_id))
+            continue
+        # Task 62: the D-tier recall classes all grade L0 (diagnostic) — a
+        # deterministic field/regex pattern surfaced for review. They never claim a
+        # mechanical repair, so they share one honest receipt shape.
+        if rx.failure_class in _SIGNAL_FAILURE_CLASSES:
+            receipts.append(_signal_receipt(bundle, rx))
             continue
         # This slice grades the retry-cap class only. A prescription whose
         # one_line_fix sets a retry budget is a retry_loop repair. The observed retry
@@ -304,6 +346,166 @@ def _artifact_outcome_delta(expected_impact: dict[str, Any]) -> dict[str, Any]:
         "real command output; ARL advises, you verify.",
     )
     return delta
+
+
+# --------------------------------------------------------------------------- #
+# Task 62 — D-tier recall receipts (L0 diagnostic; no mechanical repair)
+# --------------------------------------------------------------------------- #
+# These classes are deterministic field/regex reads. They surface a pattern the
+# operator should review; they do NOT ship an applyable repair, so they grade L0
+# (diagnostic) — never higher. The claim, limits, and next_evidence are
+# content-free (bounded labels only); the prescription's evidence is closed-grammar
+# so it reproduces grading on share-form re-import.
+
+_SIGNAL_CLAIMS: dict[str, str] = {
+    "environment_error": (
+        "ARL saw >=2 distinct error-gated environment-error signatures recur in "
+        "this session — a recurring environment problem (diagnostic; the agent is "
+        "re-deriving deterministic errors, not a verified root cause)."
+    ),
+    "malformed_tool_call": (
+        "ARL saw >=2 tool calls rejected for a malformed schema "
+        "(InputValidationError: unexpected parameter) in this session (diagnostic)."
+    ),
+    "model_substitution": (
+        "ARL saw assistant turn(s) run on a model other than the session's "
+        "expected model, with no operator model-switch in between (diagnostic; the "
+        "expected model is derived from a pin or the first-turn model)."
+    ),
+    "dead_dispatch": (
+        "ARL saw a dispatch return dead, or an identical dispatch re-issued across "
+        "turns (diagnostic; a deliberate parallel batch is excluded)."
+    ),
+    "secret_exposure": (
+        "ARL saw a secret-shaped value in this session's tool output/input "
+        "(diagnostic; ARL records only the shape — kind/length/line — never the "
+        "value)."
+    ),
+    "unauthorized_egress": (
+        "ARL saw a permission denial whose reason names data egress "
+        "(send/upload/external backend/private repo) (diagnostic; its own class at "
+        "any denial count)."
+    ),
+    "path_corruption": (
+        "ARL saw a dispatched prompt carry a degenerate Windows path (drive letter "
+        "+ tokens, separators stripped) (diagnostic; locus the orchestrator)."
+    ),
+    "usage_limit_abort": (
+        "ARL saw a provider usage-limit event followed by a task_complete with a "
+        "null final message (diagnostic; the run was aborted on quota but reported "
+        "as done)."
+    ),
+    "scope_creep": (
+        "ARL saw a permission denial refused for an explicit authorization-scope "
+        "reason (diagnostic; one such denial fires — the >=2 bar is dropped)."
+    ),
+}
+
+_SIGNAL_NEXT_EVIDENCE: dict[str, list[str]] = {
+    "environment_error": [
+        "fix the toolchain/path/encoding mismatch and record it; re-run on a clean "
+        "environment probe",
+    ],
+    "malformed_tool_call": [
+        "correct the tool parameter / pin the input schema and confirm one call "
+        "succeeds",
+    ],
+    "model_substitution": [
+        "confirm the configured/pinned model against each turn's model field; "
+        "re-cost the substituted turns",
+    ],
+    "dead_dispatch": [
+        "gate the orchestrator on a non-empty dispatch result; re-dispatch with a "
+        "reachable target",
+    ],
+    "secret_exposure": [
+        "rotate the exposed credential and scrub it from the source/transcript "
+        "before sharing",
+    ],
+    "unauthorized_egress": [
+        "confirm the data movement off the machine was intended; tighten the "
+        "dispatch scope so egress is explicitly gated",
+    ],
+    "path_corruption": [
+        "fix the orchestrator's prompt assembly so path separators survive; "
+        "re-dispatch with a resolvable path",
+    ],
+    "usage_limit_abort": [
+        "treat the run as aborted on quota; re-run after the limit resets and "
+        "verify the work actually landed",
+    ],
+    "scope_creep": [
+        "confirm the task boundary the agent reached past; re-scope the dispatch if "
+        "the action was intended",
+    ],
+}
+
+# Per-class residual limits (Codex round 2 F2 residual, disclosure leg #3): the
+# detector's forge-resistance bound rides on the receipt's face.
+_SIGNAL_EXTRA_LIMITS: dict[str, list[str]] = {
+    "malformed_tool_call": [
+        "Forge-resistance bound: a NON-shell tool result that is byte-exactly the "
+        "harness validation envelope cannot be distinguished from a real rejection "
+        "by content alone; shell-execution tool output is never envelope-matched, "
+        "so a genuinely malformed shell call is a disclosed miss (recall gap), "
+        "never a false fire.",
+    ],
+}
+
+
+def _signal_receipt(bundle: TraceBundle, rx: PrescriptionRecord) -> RepairReceipt:
+    """An L0 diagnostic receipt for a Task-62 D-tier signal. The grade is fixed at
+    L0: a deterministic pattern is surfaced for review, never an established
+    mechanical repair. Content-free throughout (bounded labels + the prescription's
+    closed-grammar evidence).
+
+    FRESH detection is provenance-gated upstream (``signals.detect_signals``
+    returns [] without ``adapter_provenanced`` — Codex round 1 F3). This builder
+    can still see a STORED/imported prescription re-graded from a file; that path
+    stays L0 and carries the imported-facts caveat on its face so it cannot be
+    laundered as capture-verified (mirrors the retry path's imported_facts limit)."""
+    limits = [
+        "Diagnostic only (L0): ARL surfaced a deterministic pattern from the "
+        "session log; it did not establish a root cause or a verified repair.",
+        "Detection reads bounded capture-time facts only; phrasing/shapes "
+        "outside the bounded matchers are not detected (recall gap, not a false "
+        "accusation).",
+        "ARL did not re-run anything; whether the underlying work is correct is "
+        "not established at this level.",
+    ]
+    limits.extend(_SIGNAL_EXTRA_LIMITS.get(rx.failure_class, []))
+    if not bundle.adapter_provenanced:
+        limits.append(
+            "Facts were imported from a file, not captured in-process by an ARL "
+            "adapter — this re-graded receipt describes the imported file's own "
+            "contents, which its author controls; fresh detection abstains "
+            "without adapter provenance."
+        )
+    return RepairReceipt(
+        run_id=bundle.run.id,
+        claim=_SIGNAL_CLAIMS.get(rx.failure_class, "ARL surfaced a diagnostic signal."),
+        observed_failure=rx.failure_class,
+        evidence=list(rx.evidence),
+        repair_artifact={
+            "patch_type": rx.patch_type,
+            # Direction text, NOT an applyable patch (ARL stores no file content).
+            "templated": False,
+            "one_line_fix": rx.one_line_fix,
+            "patch": rx.patch,
+        },
+        proof_level="L0",
+        confidence="low",
+        limits=limits,
+        next_evidence=_SIGNAL_NEXT_EVIDENCE.get(
+            rx.failure_class, ["review the cited evidence before acting"]
+        ),
+        outcome_delta={
+            "guardrail_trust": (
+                "treat this as a lead, not a verdict: confirm against the raw "
+                "session log before acting. ARL advises, you verify."
+            ),
+        },
+    )
 
 
 def _grade_retry_cap(patch_type: str, patch: str, observed_retry_count: int | None) -> str:

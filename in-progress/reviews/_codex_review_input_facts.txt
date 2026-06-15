@@ -1,0 +1,326 @@
+=== src/agent_run_ledger/adapters/_facts.py (secret-detector region, lines 686-1010) ===
+_XML_SECRET_RE = re.compile(
+    r"<\s*(?:apikey|api[_-]?key|password|secret|token|auth[_-]?key|access[_-]?key)\b[^>]*>"
+    r"\s*([^<\s]{8,512})\s*<",
+    re.IGNORECASE,
+)
+# Codex round-2 review HIGH: the context key may be QUOTED (a JSON key —
+# ``"api_key": "<value>"``), so an OPTIONAL closing quote/backslash-quote is
+# allowed between the context word and the ``:`` / ``=`` separator. Without it,
+# the closing quote of a JSON key broke the match and a normal quoted-JSON tool
+# argument graded clean. Only the VALUE group is ever read (transiently, for
+# length/entropy); no value material is returned.
+_ASSIGN_SECRET_RE = re.compile(
+    r"\b(?:api[_-]?key|apikey|secret|token|passwd|password|access[_-]?key"
+    r"|private[_-]?key|client[_-]?secret|auth[_-]?token)\b(?:\\?[\"'])?\s*[:=]\s*"
+    r"[\"']?([A-Za-z0-9+/_\-.]{12,512})[\"']?",
+    re.IGNORECASE,
+)
+_BEARER_RE = re.compile(r"\bbearer\s+([A-Za-z0-9+/_\-.=]{16,512})", re.IGNORECASE)
+_KEY_PREFIX_RE = re.compile(
+    r"\b(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[bp]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16})\b"
+)
+_PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+# (kind_token, regex, entropy_gated) — first match wins; ordered most-specific
+# first so a PEM block / known prefix is never mislabeled as an assignment.
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    ("private_key_block", _PEM_RE, False),
+    ("known_key_prefix", _KEY_PREFIX_RE, False),
+    ("xml_secret_element", _XML_SECRET_RE, True),
+    ("bearer_token", _BEARER_RE, True),
+    ("secret_assignment", _ASSIGN_SECRET_RE, True),
+)
+
+_SECRET_MIN_LEN = 16
+# bits/char. Set 3.2 -> 4.0 (Phase 0 precision fix, 2026-06-14): the founder
+# archive false-fired on ~20/128 of his own clean WORK sessions, almost all on
+# snake_case identifiers read out of source/docs (``secret=secret_assignment``,
+# ``api_key: your_openai_api_key_here``) whose entropy is ~3.1-3.9 — UNDER 4.0.
+# Real credentials run ~4.5+ (the real Syncthing apikey measures 5.0). 4.0 is the
+# empirical gap between the two populations; on the abstain-by-default brand a
+# false positive is the worst bug, so the floor sits in that gap.
+#
+# Phase 0b (2026-06-14): the gate is STRICTLY-BELOW — ``_shannon_entropy(value)
+# < _SECRET_MIN_ENTROPY => abstain`` — so a value at EXACTLY 4.0 FIRES. The
+# Phase-0 code used ``<= 4.0`` (==4.0 abstained), which silenced a real key whose
+# entropy lands on the boundary (``api_key=0123456789abcdef`` measures exactly 4.0;
+# Codex's Defect-2 hole). The "9-18 new fires" the Phase-0 comment cited as the
+# cost of the flip were RE-MEASURED on the NON-self-referential archive and found
+# to be ALL ARL's OWN dev transcripts quoting its own test literals (a corpus-
+# selection artifact, excluded in the measurement layer per P0b.3): the flip costs
+# ZERO new fires on the genuine clean corpus (measured 2026-06-14).
+#
+# RESIDUAL RECALL GAP (reconciled, not a defect). What still abstains is a value
+# whose entropy is STRICTLY BELOW 4.0 — a realistic random lowercase-hex secret
+# has < 16 distinct symbols and measures ~3.3-3.9; a low-information repeated-block
+# hex (``deadbeef``-style) measures ~2.2. Firing those would re-admit the canonical
+# documentation filler (``deadbeef``) and contradicts the low-information discipline
+# the known-prefix tail check enforces, so the sub-4.0 hex format is a deliberate,
+# documented gap. Real GitHub/OpenAI/AWS keys use mixed-case or base64 and measure
+# > 4.0, so they still fire — only the sub-floor pure-hex format is missed.
+_SECRET_MIN_ENTROPY = 4.0
+
+# WHOLE-VALUE placeholder vocabulary (Phase 0b precision fix, 2026-06-14). The
+# Phase-0 code matched these as a SUBSTRING, which silenced a real key that merely
+# CONTAINS one (``sk-A9bC2dE3fG4h-Example-5J6kL7mN8pQ`` -> MISSED on ``Example``;
+# Codex Defect-2). 0b matches WHOLE-VALUE: the captured value IS the placeholder,
+# allowing a scheme prefix (``sk-<placeholder>``) and surrounding ``<...>``/quotes.
+# A real key that only contains a marker as a fragment now fires.
+#
+#   * a ``your_..._here`` env-template token (``your_openai_api_key_here``)
+#   * an angle-bracket / brace template (``<your-key>``, ``{token}``) — the value
+#     char class already strips ``<``/``>`` so these arrive as the inner word
+#   * a single placeholder word as the WHOLE token: changeme / redacted / example /
+#     sample / dummy / placeholder / secret / token / password (the env-template
+#     literal), or a run of x/X (``xxxxxxxx``)
+_PLACEHOLDER_WORDS: frozenset[str] = frozenset(
+    {
+        "changeme",
+        "redacted",
+        "example",
+        "sample",
+        "dummy",
+        "placeholder",
+        "secret",
+        "token",
+        "password",
+        "apikey",
+        "key",
+        "value",
+        "none",
+        "null",
+    }
+)
+# A whole value that is JUST a run of x / X (any length) is a doc mask.
+_X_MASK_RE = re.compile(r"x{4,}", re.IGNORECASE)
+# ``your_..._here`` env-template shape, optionally hyphen/dot separated.
+_ENV_TEMPLATE_RE = re.compile(r"your[_\-.].*", re.IGNORECASE)
+_IDENTIFIER_RE = re.compile(r"[a-z0-9_]+")
+
+# A small embedded dictionary of common words that appear in snake_case CONFIG /
+# evidence identifiers (the dominant founder false-fire shape — ``vault_secret_
+# manager``, the receipt literal ``secret_assignment``, ``your_openai_api_key_
+# here``). Phase 0b NARROWS the identifier guard: a snake_case value abstains ONLY
+# when EVERY underscore-delimited part is one of these words (or a pure number).
+# A random lowercase+underscore TOKEN (``k3m_x9q_z7w_p2r_t8n_v4b``) has non-word
+# parts and therefore is NOT suppressed (Codex Defect-2: the Phase-0 guard
+# abstained on ANY ``[a-z0-9_]+`` with an underscore — too broad).
+_COMMON_IDENTIFIER_WORDS: frozenset[str] = frozenset(
+    {
+        "secret",
+        "key",
+        "api",
+        "token",
+        "access",
+        "auth",
+        "client",
+        "private",
+        "public",
+        "config",
+        "manager",
+        "vault",
+        "your",
+        "here",
+        "openai",
+        "anthropic",
+        "aws",
+        "github",
+        "slack",
+        "example",
+        "sample",
+        "test",
+        "tests",
+        "changeme",
+        "placeholder",
+        "redacted",
+        "dummy",
+        "assignment",
+        "exposure",
+        "value",
+        "name",
+        "id",
+        "env",
+        "default",
+        "service",
+        "account",
+        "user",
+        "password",
+        "credential",
+        "credentials",
+        "store",
+        "storage",
+        "stored",
+        "the",
+        "my",
+        "a",
+        "an",
+    }
+)
+
+
+def _is_whole_value_placeholder(value: str) -> bool:
+    """True iff the WHOLE captured *value* is a documented placeholder / doc mask
+    (Phase 0b). Matches anchored on the value, optionally after a known scheme
+    prefix (``sk-changeme``), so a real key that merely CONTAINS a marker word as a
+    fragment does NOT match. Read-only; returns a bool, never value chars."""
+    if not value:
+        return True
+    candidate = _key_prefix_random_tail(value)  # strip sk-/ghp_/... if present
+    lowered = candidate.lower()
+    if not lowered:
+        return True
+    if lowered in _PLACEHOLDER_WORDS:
+        return True
+    if _X_MASK_RE.fullmatch(candidate) is not None:
+        return True
+    if _ENV_TEMPLATE_RE.fullmatch(candidate) is not None:
+        return True
+    return False
+
+
+def _is_dictionary_word_identifier(value: str) -> bool:
+    """True iff *value* is a snake_case identifier whose EVERY underscore-delimited
+    part is a common dictionary word or a pure number (Phase 0b narrowed guard).
+
+    Config/evidence names (``vault_secret_manager``, ``secret_assignment``) match;
+    a random lowercase+underscore TOKEN (``k3m_x9q_z7w``) does NOT, because its
+    parts are not words. Requires at least one underscore so a single bare word is
+    handled by the placeholder check, not here. Read-only; returns a bool."""
+    if "_" not in value or _IDENTIFIER_RE.fullmatch(value) is None:
+        return False
+    parts = [p for p in value.split("_") if p]
+    if not parts:
+        return False
+    for part in parts:
+        if part.isdigit():
+            continue
+        if part in _COMMON_IDENTIFIER_WORDS:
+            continue
+        return False
+    return True
+
+
+def _looks_like_identifier_or_placeholder(value: str) -> bool:
+    """True iff *value* must NOT be treated as a live credential (Phase 0b). Two
+    abstain-side shapes, both NARROWED from the over-broad Phase-0 guards:
+
+      * a WHOLE-VALUE documented placeholder / doc mask (``your_..._here``,
+        ``changeme``, a bare ``example``/``sample``, an ``xxxx`` mask) — matched
+        anchored, NOT as a substring, so ``sk-...Example...`` is no longer silenced.
+      * a DICTIONARY-WORD snake_case identifier (``vault_secret_manager``) — NOT
+        every ``[a-z0-9_]+`` with an underscore; a random snake_case token fires.
+
+    Read-only over a transiently-held value; returns a bool, never value chars."""
+    if not value:
+        return False
+    if _is_whole_value_placeholder(value):
+        return True
+    if _is_dictionary_word_identifier(value):
+        return True
+    return False
+
+
+def _shannon_entropy(value: str) -> float:
+    if not value:
+        return 0.0
+    counts: dict[str, int] = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    n = len(value)
+    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+
+
+def _length_bucket(n: int) -> str:
+    if n < 16:
+        return "len8_15"
+    if n < 32:
+        return "len16_31"
+    if n < 64:
+        return "len32_63"
+    return "len64plus"
+
+
+# Known-prefix tokens carry a fixed scheme prefix; the RANDOM part is what makes
+# them a credential. A doc EXAMPLE writes the scheme then a low-entropy filler
+# (``sk-xxxx-mask``, ``ghp_xxxxxxxxxxxxxxxxxxxx``). Phase 0 precision fix
+# (2026-06-14): the prefix shape alone is NOT enough — strip the scheme prefix and
+# require the RANDOM tail to clear the entropy floor (and to not be a placeholder).
+# A real ``sk-``/``ghp_``/``AKIA``/``xox?-`` key's tail measures ~4.1-5.1; a
+# quoted ``xxxx`` example measures ~1. Bounded; reads the value transiently only.
+_KEY_PREFIX_SCHEMES: tuple[str, ...] = (
+    "sk-",
+    "ghp_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+    "AKIA",
+)
+
+
+def _key_prefix_random_tail(token: str) -> str:
+    """The credential-random portion of a known-prefix *token* (the scheme prefix
+    stripped). Used only to entropy-gate a known-prefix match so a quoted doc
+    example does not fire. Read transiently; never returned to a receipt."""
+    for scheme in _KEY_PREFIX_SCHEMES:
+        if token.startswith(scheme):
+            return token[len(scheme):]
+    return token
+
+
+# AWS access key IDs are a STRICT fixed format: ``AKIA`` + exactly 16 uppercase
+# base32-ish chars. That 16-char uppercase tail naturally measures right around
+# 4.0 bits/char even for a genuine key (the alphabet is small), so an ENTROPY-tail
+# gate would silence real AWS keys. Phase 0b instead applies the same LOW-
+# INFORMATION-tail guard to every scheme (``sk-``, ``ghp_``, ``AKIA``, ...): a
+# genuine random tail fires regardless of its raw entropy, while structural fillers
+# (``sk-xxxx``, ``sk-abcdef-filler``, ``sk-123456-filler``, ``AKIA...EXAMPLE``)
+# are suppressed by SHAPE, not by an entropy threshold.
+
+# Doc-convention suffixes (AWS writes ``AKIA-IOSFODNN7-EXAMPLE``; some docs append
+# ``SAMPLE``). A tail ENDING in one of these is a documented example, never a key.
+_DOC_SUFFIXES: tuple[str, ...] = ("EXAMPLE", "SAMPLE")
+
+
+def _is_low_information_tail(tail: str) -> bool:
+    """True iff a known-prefix random *tail* carries too LITTLE information to be a
+    live credential (Phase 0b — replaces the Phase-0 tail-ENTROPY gate, which Codex
+    flagged: deleting it reopened structural placeholders, keeping it as raw entropy
+    silenced real low-charset tails). Suppresses ONLY structural doc fillers:
+
+      * empty / single distinct char / an ``xxxx`` mask
+      * a documented ``...EXAMPLE`` / ``...SAMPLE`` suffix (AWS doc convention)
+      * a (mostly) MONOTONIC sequential filler — adjacent characters step by ±1 or
+        repeat across MOST of the tail (``abcdefghijklmnop`` = 1.0, the composed
+        ``1234567890abcdef`` = 0.87; real keys measure <= 0.07, so 0.60 separates
+        the two populations with a wide margin)
+      * a short-PERIOD repeat (``deadbeefdeadbeef`` — period divides the length and
+        the tail is that block repeated), the canonical filler shape
+
+    A genuine high-information tail (mixed random chars) returns False -> fires.
+    Read-only; returns a bool, never tail chars."""
+    n = len(tail)
+    if n == 0:
+        return True
+    if len(set(tail)) == 1:
+        return True
+    if _X_MASK_RE.fullmatch(tail) is not None:
+        return True
+    upper = tail.upper()
+    if upper.endswith(_DOC_SUFFIXES):
+        return True
+    # Sequential coverage: the fraction of adjacent pairs that step by ±1 or repeat.
+    # Pure / composed sequential fillers (``abcdef…``, ``1234567890abcdef``) score
+    # high; a random key tail scores near zero. The 0.60 cut is far from both
+    # populations (filler >= 0.87, real <= 0.07 — measured 2026-06-14).
+    pairs = list(zip(tail, tail[1:]))
+    sequential = sum(1 for a, b in pairs if abs(ord(a) - ord(b)) <= 1)
+    if pairs and sequential / len(pairs) >= 0.60:
+        return True
+    # Short-period repeat: the tail is one block repeated >= 2x. Probe small periods.
+    for period in range(1, n // 2 + 1):
+        if n % period == 0 and tail == tail[:period] * (n // period):
+            return True
+    return False
+

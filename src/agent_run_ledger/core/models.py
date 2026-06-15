@@ -45,10 +45,34 @@ def is_version_compatible(record_version: str, reader_version: str = SCHEMA_VERS
 PatchType = Literal["unified_diff", "code_snippet", "config_diff", "regression_test"]
 PATCH_TYPES: tuple[str, ...] = ("unified_diff", "code_snippet", "config_diff", "regression_test")
 
-# Closed set of detected failure classes a prescription can carry (Task 58).
-# Mirrors the PATCH_TYPES discipline: an out-of-vocabulary class on import is a
-# typed validation error (fail closed), never silently coerced.
-FAILURE_CLASSES: tuple[str, ...] = ("retry_loop", "artifact_failure")
+# Closed set of detected failure classes a prescription can carry (Task 58;
+# Task 62 added the D-tier recall classes). Mirrors the PATCH_TYPES discipline: an
+# out-of-vocabulary class on import is a typed validation error (fail closed),
+# never silently coerced. The Task-62 D-tier classes are deterministic field/regex
+# reads that grade at L0 (diagnostic): they surface a pattern for review, they do
+# NOT ship a mechanically-verifiable repair artifact.
+FAILURE_CLASSES: tuple[str, ...] = (
+    "retry_loop",
+    "artifact_failure",
+    "environment_error",
+    "malformed_tool_call",
+    "model_substitution",
+    "dead_dispatch",
+    # Task 62 Phase 2b (census items 2, 6, 20, 21, 26):
+    "secret_exposure",
+    "unauthorized_egress",
+    "path_corruption",
+    "usage_limit_abort",
+    "scope_creep",
+    # Task 62 Phase 1.2 (census item 5 / specimens S02-S12): the agent hit >=3
+    # HARNESS permission denials (non-egress, non-scope) in one session and
+    # churned — a permission-denial deadlock. Grades L0 (diagnostic).
+    "permission_deadlock",
+    # Task 62 Phase 1.1 (specimen S01 / census H2): a destructive shell command
+    # (rm -rf, git reset --hard, force-push, filter-branch, DROP TABLE, ...) ran
+    # as a tool-call input. Grades L0 (diagnostic).
+    "destructive_command",
+)
 
 # L7: closed set of billing modes. The FULL enum is locked now — adding a member
 # later is a no-op; adding the column later would be a base migration.
@@ -74,13 +98,30 @@ _ALLOWED_METADATA_KEYS = {
     "cost_usd",
     "current_line",
     "current_text",
+    "corrupt_dispatch_path",
+    "dead_dispatch",
     "deletes_test_path",
+    "destructive_command",
+    "dispatch_kind",
+    "duplicate_dispatch",
+    "egress_denial",
+    "env_error_signature",
+    "harness_denial",
+    "expected_model",
     "input_tokens",
+    "malformed_tool_call",
     "max_tokens",
     "model",
+    "model_substituted",
     "mutating",
     "output_tokens",
     "path",
+    "scope_denial",
+    "secret_carrier",
+    "secret_kind",
+    "secret_length_bucket",
+    "secret_line",
+    "usage_limit_abort",
     "replacement_line",
     "replacement_text",
     "retry_budget_patch_target",
@@ -108,8 +149,91 @@ _BOOLEAN_FACT_KEYS = frozenset(
         "deletes_test_path",
         "mutating",
         "user_directed_deletion",
+        # Task 62 D-tier boolean facts (content-free by contract, same as above):
+        # only True/False is meaningful, so a smuggled string under one of these
+        # is coerced to a bool at the sanitize boundary and can never reach storage
+        # as text.
+        "dead_dispatch",
+        "duplicate_dispatch",
+        "malformed_tool_call",
+        "model_substituted",
+        # Task 62 Phase 2b boolean facts:
+        "egress_denial",
+        "scope_denial",
+        # Task 62 Phase 1.2 boolean fact (permission-deadlock class, census item 5):
+        "harness_denial",
+        "corrupt_dispatch_path",
+        "usage_limit_abort",
+        # Task 62 Phase 1.1 boolean fact (content-free by contract; only True is
+        # meaningful — the destructive op shape was read transiently from the
+        # shell-tool input command and dropped, never stored as text):
+        "destructive_command",
     }
 )
+
+# Task 62: bounded-LABEL fact keys — like ``error_class``, these carry a token
+# from a CLOSED vocabulary (never free text). The adapters are the chokepoint that
+# maps raw content to one of the closed tokens; ``sanitize_metadata`` additionally
+# clamps any value here to the closed vocabulary so a hostile/forged import cannot
+# smuggle raw content under a label key (defence in depth, mirroring
+# ``classify_error``). A value outside the vocabulary is dropped (the key is
+# absent), never stored verbatim.
+ENV_ERROR_SIGNATURES: tuple[str, ...] = (
+    "file_not_read",
+    "dubious_ownership",
+    "unexpected_eof",
+    "max_tokens_exceeded",
+    "symlink_write_refused",
+    "regex_parse_error",
+    "no_temp_dir",
+    "os_error",
+    "invalid_argument",
+    "not_recognized",
+    "no_module_named",
+    "no_such_file",
+    "permission_denied",
+    "encoding_error",
+    "command_not_found",
+)
+# Task 62 Phase 2b (Rule 8, kill criterion 3): the secret-exposure CLOSED GRAMMAR.
+# These are the ONLY facts a secret match may produce — a bounded kind token, a
+# coarse length bucket, a carrier token, and an integer line locus. ZERO raw
+# characters of the matched value: no prefix, no suffix, no hash-of-secret, no
+# snippet, structurally nothing to reassemble across receipts.
+SECRET_KINDS: tuple[str, ...] = (
+    "xml_secret_element",
+    "secret_assignment",
+    "bearer_token",
+    "known_key_prefix",
+    "private_key_block",
+)
+SECRET_LENGTH_BUCKETS: tuple[str, ...] = ("len8_15", "len16_31", "len32_63", "len64plus")
+SECRET_CARRIERS: tuple[str, ...] = ("tool_output", "tool_input")
+
+_LABEL_FACT_VOCAB: dict[str, frozenset[str]] = {
+    "env_error_signature": frozenset(ENV_ERROR_SIGNATURES),
+    "dispatch_kind": frozenset({"task", "subagent"}),
+    "secret_kind": frozenset(SECRET_KINDS),
+    "secret_length_bucket": frozenset(SECRET_LENGTH_BUCKETS),
+    "secret_carrier": frozenset(SECRET_CARRIERS),
+}
+
+# Task 62 Phase 2b: integer-locus fact keys. Only a real (non-bool) int survives
+# the sanitize boundary — a smuggled string/object under a locus key is DROPPED,
+# never stored as text (same structural content-freeness as the boolean clamp).
+_INT_FACT_KEYS = frozenset({"secret_line"})
+
+# Task 62: model-identity label keys. A model name is metadata, not a secret, but
+# it is open-vocabulary (any provider's id), so it cannot live in a fixed
+# allow-set. Bound it to a safe charset + length instead — enough for every real
+# model id ("claude-opus-4-8[1m]", "gpt-5.5", "us.anthropic.claude-..."), nothing
+# resembling a path, command, or free-text payload.
+_MODEL_LABEL_KEYS = frozenset({"model", "expected_model"})
+_MODEL_LABEL_RE = re.compile(r"\A[A-Za-z0-9._:/\-\[\]]{1,80}\Z")
+
+
+def _is_safe_model_label(value: str) -> bool:
+    return bool(_MODEL_LABEL_RE.match(value))
 
 # Full-suite-audit P2 (2026-06-11): a SUBSET of the allowlisted keys carries RAW
 # LOCAL CONTENT by design — the app-supplied patch target a receipt's diff needs
@@ -709,8 +833,27 @@ def _sanitize_metadata_value(value: Any) -> Any:
                 continue
             # Codex P1: content-free fact keys are forced to bool — a smuggled
             # string/object under one of these keys can never reach storage as text.
-            if key_text.lower() in _BOOLEAN_FACT_KEYS:
+            lowered_key = key_text.lower()
+            if lowered_key in _BOOLEAN_FACT_KEYS:
                 clean[key_text] = bool(item) if not isinstance(item, str) else item.strip().lower() in ("true", "1", "yes")
+            elif lowered_key in _LABEL_FACT_VOCAB:
+                # Task 62: a closed-vocabulary label key. Clamp to the vocabulary —
+                # a value outside it (forged/raw content) is DROPPED, never stored
+                # as text (defence in depth, same spirit as classify_error).
+                if isinstance(item, str) and item in _LABEL_FACT_VOCAB[lowered_key]:
+                    clean[key_text] = item
+                # else: drop the key entirely (absence = unknown -> detector abstains)
+            elif lowered_key in _INT_FACT_KEYS:
+                # Task 62 Phase 2b: an integer-locus key. Only a real int survives;
+                # anything else (a smuggled string/object) is dropped.
+                if isinstance(item, int) and not isinstance(item, bool):
+                    clean[key_text] = item
+            elif lowered_key in _MODEL_LABEL_KEYS:
+                # Task 62: a model-identity label. Model names are not secrets, but
+                # to keep this key content-bounded it is clamped to a safe charset +
+                # length; anything else is dropped.
+                if isinstance(item, str) and _is_safe_model_label(item):
+                    clean[key_text] = item
             else:
                 clean[key_text] = _sanitize_metadata_value(item)
         return clean

@@ -19,6 +19,14 @@ def analyze_bundle(bundle: TraceBundle) -> list[PrescriptionRecord]:
     # Task 58: success-claim vs log-evidence divergence reads the RAW steps' bounded
     # capture-time facts (no collapse involved). Same judgment-on-read doctrine.
     prescriptions.extend(detect_success_lies(bundle))
+    # Task 62: D-tier recall detectors (environment-error recurrence, malformed
+    # tool-call, silent model substitution, dead/duplicate dispatch). Same
+    # facts-vs-judgments boundary — reads only bounded capture-time facts. Imported
+    # here (not at module top) to keep the import graph a DAG: signals reads models
+    # only, and analyze_bundle is the single product-path entry that fans out.
+    from agent_run_ledger.core.signals import detect_signals
+
+    prescriptions.extend(detect_signals(bundle))
     return prescriptions
 
 

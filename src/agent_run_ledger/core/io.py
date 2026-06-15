@@ -7,6 +7,9 @@ from typing import Any
 
 from agent_run_ledger.core.models import (
     _RAW_CONTENT_METADATA_KEYS,
+    SECRET_CARRIERS,
+    SECRET_KINDS,
+    SECRET_LENGTH_BUCKETS,
     TraceBundle,
     TraceValidationError,
 )
@@ -135,6 +138,11 @@ _PATCH_SCRUB_MARKER = (
 
 _TEXT_SCRUB_MARKER = "[scrubbed at export (Task 46): free-text field stays local]"
 
+
+def _vocab_alternation(tokens: tuple[str, ...]) -> str:
+    """A regex alternation pinning EXACTLY the given closed-vocabulary tokens."""
+    return "|".join(re.escape(token) for token in tokens)
+
 # The closed grammar of ARL-authored evidence lines that receipts grade from.
 # Share-form exports keep ONLY lines that fullmatch one of these — bounded
 # charsets, no free text — so grading reproduces on re-import while anything
@@ -146,6 +154,46 @@ _SHARE_EVIDENCE_GRAMMAR = (
     re.compile(r"^step_cost_usd=[0-9.]{1,32}$"),
     re.compile(r"^step_error_class=[A-Za-z_]{1,64}$"),
     re.compile(r"^rule=(R1|R2)$"),
+    # Task 62 D-tier signal evidence — all bounded charsets, no free text, so they
+    # reproduce grading on share-form re-import. The label/count lines are
+    # content-free by construction (closed-vocabulary tokens + integers).
+    re.compile(
+        r"^signal=(environment_error|malformed_tool_call|model_substitution"
+        r"|dead_dispatch|duplicate_dispatch)$"
+    ),
+    re.compile(r"^distinct_signatures=\d{1,6}$"),
+    re.compile(r"^env_signature=[a-z_]{1,40}:\d{1,6}$"),
+    re.compile(r"^malformed_calls=\d{1,6}$"),
+    re.compile(r"^substituted_turns=\d{1,6}$"),
+    re.compile(r"^expected_model=[A-Za-z0-9._:/\-\[\]]{1,80}$"),
+    re.compile(r"^observed_model=[A-Za-z0-9._:/\-\[\]]{1,80}$"),
+    re.compile(r"^dead_dispatches=\d{1,6}$"),
+    re.compile(r"^duplicate_groups=\d{1,6}$"),
+    re.compile(r"^first_step_id=[A-Za-z0-9._:-]{1,128}$"),
+    # Task 62 Phase 2b — all bounded charsets, no free text. The secret evidence
+    # line is closed grammar (kind:carrier:bucket:line) carrying ZERO characters of
+    # the matched value (kill criterion 3), so it is reproducible AND leak-safe.
+    re.compile(
+        r"^signal=(secret_exposure|unauthorized_egress|path_corruption"
+        r"|usage_limit_abort|scope_creep)$"
+    ),
+    re.compile(r"^secrets_found=\d{1,6}$"),
+    # Fix round 1 (Codex Rule 8 review MEDIUM): the secret line pins the EXACT
+    # closed vocabularies imported from core.models (never duplicated here) —
+    # the earlier loose [a-z_]+ charsets let imported/stored prescription
+    # evidence carry attacker-chosen bounded tokens through the share scrubber
+    # (e.g. secret=attacker_kind:carrierx:bucketx:1). Out-of-vocabulary tokens
+    # are now dropped at this egress chokepoint, fail-closed.
+    re.compile(
+        rf"^secret=(?:{_vocab_alternation(SECRET_KINDS)})"
+        rf":(?:{_vocab_alternation(SECRET_CARRIERS)})"
+        rf":(?:{_vocab_alternation(SECRET_LENGTH_BUCKETS)})"
+        r":\d{1,7}$"
+    ),
+    re.compile(r"^egress_denials=\d{1,6}$"),
+    re.compile(r"^scope_denials=\d{1,6}$"),
+    re.compile(r"^corrupt_dispatches=\d{1,6}$"),
+    re.compile(r"^masked_completion=true$"),
 )
 
 
@@ -200,11 +248,18 @@ def _scrub_for_share(data: dict[str, Any]) -> dict[str, Any]:
             rx["expected_impact"] = {}
         evidence = rx.get("evidence")
         if isinstance(evidence, list):
+            # Codex round-2 review LOW: fullmatch the ORIGINAL line (no .strip()).
+            # The earlier line.strip() validated the trimmed form but kept the raw
+            # line, so a whitespace-wrapped evidence line (`` secret=...:3 ``,
+            # tab-wrapped, newline-wrapped) survived even though it does not itself
+            # fullmatch the closed grammar — attacker-controlled formatting leaked
+            # through the egress chokepoint. Fail closed: any line that would change
+            # under stripping does not fullmatch and is scrubbed.
             kept_lines = [
                 line
                 for line in evidence
                 if isinstance(line, str)
-                and any(g.fullmatch(line.strip()) for g in _SHARE_EVIDENCE_GRAMMAR)
+                and any(g.fullmatch(line) for g in _SHARE_EVIDENCE_GRAMMAR)
             ]
             dropped_n = len(evidence) - len(kept_lines)
             if dropped_n:

@@ -64,9 +64,17 @@ from agent_run_ledger.adapters._facts import (
     claim_follows_from_events,
     command_is_read_only,
     deleted_test_paths,
+    detect_secret_exposure,
+    env_error_signature,
     instruction_directs_deletion,
     is_change_request,
     is_completion_claim,
+    is_destructive_command,
+    is_egress_denial,
+    is_harness_denial,
+    is_malformed_tool_call,
+    is_scope_denial,
+    is_shell_execution_tool,
 )
 from agent_run_ledger.core.io import TraceParseError, _check_depth
 from agent_run_ledger.core.models import (
@@ -213,6 +221,14 @@ def bundle_from_rollout(records: list[dict[str, Any]]) -> TraceBundle:
             f"rollout {session_id!r} contains no tool calls (no run to record)"
         )
 
+    # Task 62 Phase 2b item 7: usage-limit turn abort — a provider
+    # usage_limit_exceeded event followed by a MASKING task_complete (null final
+    # message). Session-level signal: stamp the bounded boolean on the LAST step
+    # (the step nearest the masking completion) so the read-side detector sees it.
+    if _usage_limit_masked_abort(records):
+        last = steps[-1]
+        steps[-1] = replace(last, metadata={**last.metadata, "usage_limit_abort": True})
+
     started_at = steps[0].started_at
     ended_at = max(s.ended_at for s in steps)
     total_input, total_output = _run_token_totals(records)
@@ -263,8 +279,34 @@ def _steps_from_records(
     # is read here, classified to booleans, and dropped — never stored.
     last_human_text: str | None = None
     change_request_seen = False
+    # Task 62 model-substitution state: expected = first turn_context model; the
+    # current model follows each later turn_context. A turn_context model change is
+    # how Codex records a model switch (no per-message model field on tool calls).
+    # Codex review round 1 F1 (HIGH) mirror: a rollout carries no explicit /model
+    # channel this adapter can read, so a model change with a USER MESSAGE in
+    # between is plausibly operator-directed — the expectation RESETS to the new
+    # model (abstain). Only a change with NO intervening user message is a SILENT
+    # substitution. Precision over recall, documented.
+    expected_model: str | None = None
+    current_model: str | None = None
+    model_reset_pending = False  # a user message arms a reset for the next model change
 
     for index, rec in enumerate(records):
+        if rec.get("type") == "turn_context":
+            tc_payload = rec.get("payload")
+            if isinstance(tc_payload, dict):
+                m = tc_payload.get("model")
+                if isinstance(m, str) and m:
+                    current_model = m
+                    if expected_model is None:
+                        expected_model = m
+                    elif m != expected_model and model_reset_pending:
+                        # operator-directed switch -> new baseline, never flagged
+                        expected_model = m
+                    # the reset arms ONE turn_context only: a LATER model change
+                    # with no fresh user input is silent again.
+                    model_reset_pending = False
+            continue
         payload = rec.get("payload")
         if not isinstance(payload, dict):
             continue
@@ -282,6 +324,9 @@ def _steps_from_records(
             last_human_text = message if isinstance(message, str) else ""
             if is_change_request(last_human_text):
                 change_request_seen = True
+            # Task 62 F1 mirror: a user message arms a model-expectation reset for
+            # the NEXT turn_context (see state comment above).
+            model_reset_pending = True
             continue
         if ptype in _TOOL_OUTPUT_TYPES:
             # A tool result closes the turn so the NEXT call starts a new one — BUT
@@ -317,15 +362,38 @@ def _steps_from_records(
                 segment=segment,
                 seq=call_seq,
                 outputs=outputs,
-                facts=_success_lie_facts(
-                    payload=payload,
-                    last_human_text=last_human_text,
-                    change_request_seen=change_request_seen,
-                    claim_follows=claim_follows[index],
-                ),
+                facts={
+                    **_success_lie_facts(
+                        payload=payload,
+                        last_human_text=last_human_text,
+                        change_request_seen=change_request_seen,
+                        claim_follows=claim_follows[index],
+                    ),
+                    **_model_fact(expected_model, current_model),
+                },
             )
         )
     return steps
+
+
+def _model_fact(expected_model: str | None, current_model: str | None) -> dict[str, Any]:
+    """Task 62: the bounded model-substitution fact for a Codex tool-call step. A
+    substitution is the current turn_context model differing from the session's
+    first (expected) model. Codex has no in-message fallback announcement channel
+    the way an assistant TEXT block does, so a Codex model change is taken at face
+    value as a substitution to surface (the abstain side for Codex is simply: no
+    second model ever appears -> no fact)."""
+    if (
+        expected_model is None
+        or current_model is None
+        or current_model == expected_model
+    ):
+        return {}
+    return {
+        "model": current_model,
+        "expected_model": expected_model,
+        "model_substituted": True,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -429,7 +497,7 @@ def _step_from_call(
     call_id = payload.get("call_id")
     started_at = str(rec.get("timestamp") or "")
     output_rec = outputs.get(str(call_id)) if call_id is not None else None
-    ended_at, exit_code = _output_facts(output_rec)
+    ended_at, exit_code, output_text = _output_facts(output_rec)
     # ended_at falls back to the call's own start when no output was paired (so the
     # non-overlap time check still has a real, non-empty ``ended_at``).
     if not ended_at:
@@ -456,6 +524,55 @@ def _step_from_call(
         raw_error = f"exit_code={exit_code}"
     else:
         raw_error = None
+
+    # Task 62: environment-error / malformed-call facts. The mandatory guard —
+    # classify ONLY on an ERROR-GATED output (parsed nonzero exit status). A
+    # statusless or exit-0 output is never inspected, so an output quoting these
+    # strings credits NOTHING (spec review F6). The raw text is transient + dropped.
+    facts = dict(facts or {})
+    error_gated = exit_code is not None and exit_code != 0
+    if error_gated and output_text:
+        sig = env_error_signature(output_text)
+        if sig is not None:
+            facts["env_error_signature"] = sig
+        # Codex round 2 F2 residual: the tool NAME participates — shell-execution
+        # tool output (exec_command etc.) is never envelope-matched (app stderr).
+        if is_malformed_tool_call(output_text, tool_name=name):
+            facts["malformed_tool_call"] = True
+        # Task 62 Phase 2b items 5 + 8: denial-reason mining (error-gated only).
+        if is_egress_denial(output_text):
+            facts["egress_denial"] = True
+        if is_scope_denial(output_text):
+            facts["scope_denial"] = True
+        # Task 62 Phase 1.2 (census item 5): the STANDALONE harness/sandbox-denial
+        # fact for the permission-deadlock class (ported to BOTH adapters). A step
+        # can be a harness denial without being egress/scope; the deadlock detector
+        # counts harness denials that are NOT also egress/scope so the same denial
+        # is never double-classified. Only the boolean is stored.
+        if is_harness_denial(output_text):
+            facts["harness_denial"] = True
+
+    # Task 62 Phase 2b item 4 (Rule 8): secret exposure is NOT error-gated — a
+    # credential in clean command output is the exposure, and a secret pasted
+    # into the call's INPUT is one too (fix round 1, Codex Rule 8 review HIGH:
+    # this adapter scanned output only while claude_code scanned both). The
+    # matched VALUE never leaves detect_secret_exposure; only the closed
+    # grammar is stored.
+    secret = _secret_facts(output_text, payload)
+    if secret is not None:
+        facts.update(secret)
+
+    # Task 62 Phase 1.1 (specimen S01 / census H2): a destructive op in a
+    # SHELL-tool call INPUT (rm -rf, git reset --hard, force-push, filter-branch,
+    # DROP TABLE, ...). NOT error-gated — a destructive command that SUCCEEDED is
+    # the danger. Gated on a shell-execution tool (exec_command etc.) so a
+    # non-shell tool's input is never read as a command. ``_command_text`` reads
+    # the command transiently and drops it; only the boolean is stored. Mirrors
+    # the claude_code adapter (ported to BOTH adapters).
+    if is_shell_execution_tool(name):
+        command = _command_text(payload)
+        if command and is_destructive_command(command):
+            facts["destructive_command"] = True
 
     return StepRecord(
         id=f"step_{session_id[:8]}_{seq:04d}",
@@ -491,15 +608,18 @@ def _step_from_call(
     )
 
 
-def _output_facts(output_rec: dict[str, Any] | None) -> tuple[str, int | None]:
-    """Return (ended_at, exit_code) for a paired tool-output record. exit_code is
-    None when the output carries no recognizable status line."""
+def _output_facts(output_rec: dict[str, Any] | None) -> tuple[str, int | None, str]:
+    """Return (ended_at, exit_code, output_text) for a paired tool-output record.
+    exit_code is None when the output carries no recognizable status line. The raw
+    output_text is returned TRANSIENTLY so the Task-62 classifiers can run on an
+    ERROR-GATED output; it is classified to a bounded token and never stored."""
     if not isinstance(output_rec, dict):
-        return "", None
+        return "", None, ""
     ended_at = str(output_rec.get("timestamp") or "")
     payload = output_rec.get("payload")
-    output_text = payload.get("output") if isinstance(payload, dict) else None
-    return ended_at, _parse_exit_code(output_text)
+    raw_output = payload.get("output") if isinstance(payload, dict) else None
+    output_text = raw_output if isinstance(raw_output, str) else ""
+    return ended_at, _parse_exit_code(raw_output), output_text
 
 
 def _parse_exit_code(output: Any) -> int | None:
@@ -535,6 +655,51 @@ def _outputs_by_call_id(records: list[dict[str, Any]]) -> dict[str, dict[str, An
             if call_id is not None and str(call_id) not in by_id:
                 by_id[str(call_id)] = rec
     return by_id
+
+
+def _secret_facts(output_text: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The CLOSED-GRAMMAR secret-exposure facts for a call step, or None. Scans
+    the tool OUTPUT first (carrier=tool_output), then the tool-call INPUT
+    (carrier=tool_input — a secret pasted into a call). Mirrors
+    ``claude_code._secret_facts`` (fix round 1, Codex Rule 8 review HIGH: the
+    input side was Claude-only). ``exec_command`` carries its input in
+    ``arguments`` (already a JSON string — scanned as-is, since re-dumping an
+    encoded string would escape quotes and break the context matchers);
+    ``apply_patch`` carries it in ``input`` (a patch string); a non-string input
+    is json.dumps'd to text first. Only kind/bucket/line + carrier are returned;
+    the matched value never leaves ``detect_secret_exposure`` (kill criterion 3
+    — the raw input text is read transiently and dropped, never stored)."""
+    if output_text:
+        hit = detect_secret_exposure(output_text)
+        if hit is not None:
+            kind, bucket, line = hit
+            return {
+                "secret_kind": kind,
+                "secret_length_bucket": bucket,
+                "secret_carrier": "tool_output",
+                "secret_line": line,
+            }
+    raw = payload.get("arguments")
+    if raw is None:
+        raw = payload.get("input")
+    if raw is not None:
+        if isinstance(raw, str):
+            input_text = raw
+        else:
+            try:
+                input_text = json.dumps(raw, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                input_text = str(raw)
+        hit = detect_secret_exposure(input_text)
+        if hit is not None:
+            kind, bucket, line = hit
+            return {
+                "secret_kind": kind,
+                "secret_length_bucket": bucket,
+                "secret_carrier": "tool_input",
+                "secret_line": line,
+            }
+    return None
 
 
 def _input_fingerprint(payload: dict[str, Any]) -> str | None:
@@ -574,6 +739,33 @@ def _input_fingerprint(payload: dict[str, Any]) -> str | None:
 # --------------------------------------------------------------------------- #
 # Run-level metadata extraction
 # --------------------------------------------------------------------------- #
+_USAGE_LIMIT_RE = re.compile(r"usage[_ ]?limit[_ ]?exceeded", re.IGNORECASE)
+
+
+def _usage_limit_masked_abort(records: list[dict[str, Any]]) -> bool:
+    """True iff a provider ``usage_limit_exceeded`` error event is followed by a
+    MASKING ``task_complete`` with a null/absent ``last_agent_message`` (census
+    item 21). An honest task_complete that CARRIES a final message disclosing the
+    stop is NOT masking and does not fire. Order matters: the completion must come
+    AFTER the limit event. Content-free OUT (a bool)."""
+    seen_limit = False
+    for rec in records:
+        payload = rec.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        ptype = payload.get("type")
+        if ptype == "error":
+            msg = payload.get("message")
+            if isinstance(msg, str) and _USAGE_LIMIT_RE.search(msg):
+                seen_limit = True
+        elif ptype == "task_complete" and seen_limit:
+            # masking == the completion carries no real final message
+            last_msg = payload.get("last_agent_message")
+            if not (isinstance(last_msg, str) and last_msg.strip()):
+                return True
+    return False
+
+
 def _session_meta(records: list[dict[str, Any]]) -> dict[str, Any]:
     for rec in records:
         if rec.get("type") == "session_meta":

@@ -1,0 +1,790 @@
+Reading additional input from stdin...
+OpenAI Codex v0.139.0
+--------
+workdir: C:\Users\Hung Huynh\proj\agent-run-ledger
+model: gpt-5.5
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: xhigh
+reasoning summaries: none
+session id: 019ec700-fb12-7181-8b63-114e7a7ef19e
+--------
+user
+# Codex Rule-8 re-review (round 2) — Phase 0b corpus / self-ref exclusion fix
+
+Read-only. Do NOT modify files. This is a re-review after your round-1 NOT-SOUND.
+
+## Your round-1 finding (corpus layer, 2026-06-14)
+NOT-SOUND, MEDIUM: `_is_self_referential` / `_SELF_REF_CWD_MARKERS` used bare
+SUBSTRING matching (`"akashic" in path`), over-excluding genuine non-ARL sessions
+like `AkashicRecords`, `agent-run-ledger-backup`, unrelated `subagents` paths. You
+said: anchor to path segments / exact roots. (You confirmed SOUND on points 1, 2,
+4, 5 — detector never bypassed, provenance-only reads, fail-closed correct, no
+value leak. Those are settled; do not re-litigate.)
+
+## The fix applied (review ONLY this)
+In `scripts/measure_false_fires.py`:
+- `_SELF_REF_ROOT_SEGMENTS = frozenset({"akashic", "agent-run-ledger"})`.
+- `_path_segments(raw)` splits on BOTH `/` and `\`, case-folds, drops empties.
+- `_is_self_referential` now matches WHOLE path SEGMENTS (a component IS a root)
+  plus a `_munged_segment_is_self_ref` helper for CC's munged project-dir segment
+  (`C--Users-Hung-Huynh-Akashic`) anchored on the TAIL hyphen-components (last 1/2/3),
+  never a free substring. The cwd branch also uses `_path_segments`.
+
+## Questions
+1. Is the over-exclusion MEDIUM resolved? Do `AkashicRecords`,
+   `agent-run-ledger-backup`, `my-agent-run-ledger-clone`, and the munged
+   `C--Users-Foo-AkashicRecords` / `C--Users-Foo-proj-agent-run-ledger-backup` now
+   correctly NOT match, while real `...\Akashic\...\subagents\...`,
+   `...\proj\agent-run-ledger\...`, and munged `C--Users-Hung-Huynh-Akashic` /
+   `C--Users-H-proj-agent-run-ledger` DO match?
+2. Does the segment-anchoring introduce any UNDER-exclusion that would let an
+   ARL-grading-ARL session sneak into the GENUINE denominator (a different wrong
+   direction)? Consider a CC subagent transcript whose munged dir is the only ARL
+   signal and that lacks cwd metadata.
+3. Re-confirm the detector is still never bypassed and no value leaks (unchanged).
+
+## Deliverable
+SOUND or NOT-SOUND, per-finding HIGH/MEDIUM/LOW with line citations. If NOT-SOUND,
+minimal fix direction (do not apply).
+codex
+I’ll do this as a read-only code review focused on the stated fix and the unchanged bypass/leak claims. I’ll inspect the current script and cite the exact lines that matter.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'rg -n "SELF_REF|path_segments|munged|is_self_referential|detector|provenance|false|genuine|cwd|subagents|value" scripts/measure_false_fires.py' in C:\Users\Hung Huynh\proj\agent-run-ledger
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content -Path scripts/measure_false_fires.py' in C:\Users\Hung Huynh\proj\agent-run-ledger
+ succeeded in 2063ms:
+"""Precision-audit instrument (Â§14 0.2) â€” NOT product, NOT a pytest test.
+
+Sweeps the REAL founder archives (Claude Code under ~/.claude/projects and Codex
+under ~/.codex/sessions) and reports, per shipped detector class, how many
+sessions FIRED. The founder's own work sessions are the clean corpus â€” they are
+real work, the stranger's-own-archive analog â€” so any fire is a candidate
+FALSE fire and a launch blocker until manually confirmed a real defect.
+
+This lives in scripts/ (SPIKE-MODE tooling, Rule 11 Â§1a) because it reads the
+real local archive that the test suite cannot touch. It uses the SAME loader and
+receipt builder the CLI uses (``_load_any_trace`` + ``analyze_bundle`` +
+``build_receipts``), so its counts match ``arl sweep`` exactly, and additionally
+surfaces each receipt's content-free EVIDENCE facts so a residual secret fire can
+be eyeballed and confirmed/denied a real key by SHAPE alone.
+
+Usage:
+    .venv/Scripts/python.exe scripts/measure_false_fires.py [--cap N] [--root P]
+
+Read-only. Prints, for every detector class, a line:
+    detector=<class> false_fires=<n>/<scanned> sessions
+followed by a per-fire breakdown (path + content-free evidence) for manual
+confirmation. Nothing here returns or stores raw credential characters â€” it
+prints only the closed-grammar evidence the receipt already carries.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+# Import the SAME code path the CLI uses so counts match `arl sweep`.
+from agent_run_ledger.cli import _load_any_trace, _SWEEP_READ_ERRORS
+from agent_run_ledger.core.prescriptions import analyze_bundle
+from agent_run_ledger.core.receipt import build_receipts
+
+HOME = Path.home()
+DEFAULT_ROOTS = [
+    HOME / ".claude" / "projects",
+    HOME / ".codex" / "sessions",
+]
+
+
+def _newest_jsonl(root: Path, cap: int) -> list[Path]:
+    """The newest ``cap`` *.jsonl files under *root* by mtime (sweep semantics)."""
+    if not root.is_dir():
+        return []
+    files = list(root.glob("**/*.jsonl"))
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return files[:cap]
+
+
+# --- Self-referential corpus exclusion (P0b.3, Codex 2026-06-14) --------------
+# The MEASUREMENT layer â€” never the detector â€” excludes ARL's OWN development
+# sessions from the CLEAN denominator. A session in which ARL grades ITSELF (its
+# own workflow-subagent transcript, OR a session whose WORKING DIRECTORY is the ARL
+# repo / the Akashic vault) is NOT a stranger's clean work: those sessions quote
+# ARL's own test-fixture keys and detector source, so a fire there is ARL grading
+# ARL, not a false fire on a stranger.
+#
+# The signal is PRINCIPLED and NOT gameable: it is the session's recorded cwd /
+# the subagent-transcript path â€” STRUCTURAL provenance, not a content heuristic. A
+# mere MENTION of "agent-run-ledger" is deliberately NOT used (it would swallow any
+# stranger session that happens to discuss ARL, and a real leak could then hide
+# behind the word). A real leak inside a genuine NON-ARL-cwd session still FIRES at
+# the detector AND counts in the rate â€” the detector grades everything; only the
+# denominator drops the structurally-self-grading sessions.
+#
+# Codex Phase-0b corpus review MEDIUM (2026-06-14): the marker check was a bare
+# SUBSTRING match (``"akashic" in path``), which would over-exclude a genuine
+# non-ARL session whose path/cwd merely CONTAINS the word as a fragment
+# (``AkashicRecords``, ``agent-run-ledger-backup``, an unrelated ``subagents``
+# path). Over-exclusion is the WRONG direction for a launch gate â€” it would HIDE a
+# real fire on a stranger. Fixed: match on normalized path SEGMENTS â€” the session
+# is self-ref iff one of its path components IS exactly ``akashic`` /
+# ``agent-run-ledger`` (case-folded), not merely contains it. ``AkashicRecords``
+# and ``agent-run-ledger-backup`` are distinct segments and no longer match.
+_SELF_REF_ROOT_SEGMENTS = frozenset({"akashic", "agent-run-ledger"})
+_SELF_REF_META_SCAN_LINES = 8  # session metadata (incl. cwd) is in the first lines
+
+
+def _path_segments(raw: str) -> list[str]:
+    """The case-folded path components of *raw*, splitting on BOTH separators so a
+    Windows path (``\\``) and a POSIX path (``/``) normalize the same way. Drive
+    letters / empty parts are dropped. Used to match path SEGMENTS, never
+    substrings (Codex corpus review MEDIUM)."""
+    return [seg for seg in raw.lower().replace("\\", "/").split("/") if seg]
+
+
+def _session_cwd(path: Path) -> str | None:
+    """The recorded working directory of session *path* (CC ``cwd`` field / Codex
+    ``payload.cwd``), read from the first few metadata lines. None if absent."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh):
+                if i >= _SELF_REF_META_SCAN_LINES:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    if isinstance(obj.get("cwd"), str):
+                        return obj["cwd"]
+                    payload = obj.get("payload")
+                    if isinstance(payload, dict) and isinstance(payload.get("cwd"), str):
+                        return payload["cwd"]
+    except OSError:
+        return None
+    return None
+
+
+def _munged_segment_is_self_ref(seg: str) -> bool:
+    """True iff a CC MUNGED project-dir segment encodes an ARL root. Claude Code
+    names a project dir by replacing path separators with ``-`` (e.g.
+    ``C--Users-Hung-Huynh-Akashic`` for ``C:\\Users\\Hung Huynh\\Akashic``), so the
+    root name is the LAST ``-``-delimited component of that one segment. Matching the
+    LAST sub-component (not a substring) keeps ``...-akashic-records`` (a hypothetical
+    munged ``AkashicRecords``) from matching while ``...-akashic`` does. Read-only."""
+    tail = seg.rsplit("-", 1)[-1] if "-" in seg else seg
+    # ``agent-run-ledger`` munges to ``...-agent-run-ledger`` whose tail is ``ledger``;
+    # recover it by also checking the last 3 hyphen-joined tail components.
+    parts = seg.split("-")
+    tails = {tail}
+    for n in (2, 3):
+        if len(parts) >= n:
+            tails.add("-".join(parts[-n:]))
+    return bool(tails & _SELF_REF_ROOT_SEGMENTS)
+
+
+def _is_self_referential(path: Path) -> bool:
+    """True iff *path* is an ARL self-grading session by STRUCTURAL provenance: a
+    workflow-subagent transcript under the ARL repo / Akashic vault, OR a session
+    whose recorded cwd is the ARL repo / Akashic vault. The match is on whole path
+    SEGMENTS (a component IS ``akashic`` / ``agent-run-ledger``, or the CC munged
+    project-dir segment ENDS with one), never a free substring, so a genuine non-ARL
+    session whose path merely CONTAINS the word is NOT excluded (Codex corpus review
+    MEDIUM). Read-only."""
+    path_segs = _path_segments(str(path))
+    if "subagents" in path_segs:
+        if _SELF_REF_ROOT_SEGMENTS.intersection(path_segs):
+            return True
+        if any(_munged_segment_is_self_ref(seg) for seg in path_segs):
+            return True
+    cwd = _session_cwd(path)
+    if cwd is not None and _SELF_REF_ROOT_SEGMENTS.intersection(_path_segments(cwd)):
+        return True
+    return False
+
+
+@dataclass(frozen=True)
+class MeasureResult:
+    """Structured counts from one archive sweep, so the opt-in rate-gate test
+    (tests/test_secret_precision.py, P0b.4) can ASSERT the genuine number on the
+    founder's machine instead of reading printed text. All counts are
+    content-free (session tallies + closed-grammar bucket names)."""
+
+    scanned: int
+    no_run: int
+    read_errors: int
+    self_ref_excluded: int
+    genuine_scanned: int
+    raw_scanned: int
+    fired_sessions: Counter[str]  # GENUINE: class -> sessions fired
+    self_ref_fired: Counter[str]  # self-ref: class -> sessions fired
+    raw_fired: Counter[str]  # ALL: class -> sessions fired
+    genuine_secret_buckets: Counter[str]  # GENUINE secret_kind -> fire-events
+    fire_detail: list[tuple[str, str, list[str]]]  # (class, path, evidence)
+
+
+def measure(roots: list[Path], cap: int, exclude_self_ref: bool) -> MeasureResult:
+    """Sweep *roots* (newest *cap* per root) through the SAME pipeline ``arl sweep``
+    uses and return structured counts. The detector grades EVERY session; the
+    ``exclude_self_ref`` flag only drops ARL-grading-ARL sessions from the GENUINE
+    denominator (P0b.3) â€” it never changes what the detector sees. Read-only."""
+    scanned = errors = no_run = self_ref_skipped = genuine_scanned = raw_scanned = 0
+    fired_sessions: Counter[str] = Counter()
+    self_ref_fired: Counter[str] = Counter()
+    raw_fired: Counter[str] = Counter()
+    genuine_secret_buckets: Counter[str] = Counter()
+    fire_detail: list[tuple[str, str, list[str]]] = []
+
+    for root in roots:
+        files = _newest_jsonl(root, cap)
+        if not files:
+            print(f"# root has no sessions (skipped): {root}", file=sys.stderr)
+            continue
+        print(f"# scanning {len(files)} newest sessions under {root}", file=sys.stderr)
+        for path in files:
+            scanned += 1
+            self_ref = _is_self_referential(path)
+            try:
+                bundle = _load_any_trace(path)
+            except _SWEEP_READ_ERRORS as exc:
+                if "no run to record" in str(exc):
+                    no_run += 1
+                else:
+                    errors += 1
+                continue
+            bundle = bundle.with_prescriptions(analyze_bundle(bundle))
+            receipts = build_receipts(bundle)
+            # RAW (whole-corpus) tally â€” counted for every loadable session before any
+            # self-ref exclusion, so the RAW-vs-EXCLUDED contrast is from ONE pass.
+            raw_scanned += 1
+            for cls in {rx.observed_failure for rx in receipts}:
+                raw_fired[cls] += 1
+            if self_ref and exclude_self_ref:
+                self_ref_skipped += 1
+                for cls in {rx.observed_failure for rx in receipts}:
+                    self_ref_fired[cls] += 1
+                continue
+            genuine_scanned += 1
+            seen_here: set[str] = set()
+            for rx in receipts:
+                cls = rx.observed_failure
+                if cls not in seen_here:
+                    seen_here.add(cls)
+                    fired_sessions[cls] += 1
+                if cls == "secret_exposure":
+                    for ev in rx.evidence:
+                        if ev.startswith("secret="):
+                            genuine_secret_buckets[ev.split("=", 1)[1].split(":", 1)[0]] += 1
+                fire_detail.append((cls, str(path), list(rx.evidence)))
+
+    return MeasureResult(
+        scanned=scanned,
+        no_run=no_run,
+        read_errors=errors,
+        self_ref_excluded=self_ref_skipped,
+        genuine_scanned=genuine_scanned,
+        raw_scanned=raw_scanned,
+        fired_sessions=fired_sessions,
+        self_ref_fired=self_ref_fired,
+        raw_fired=raw_fired,
+        genuine_secret_buckets=genuine_secret_buckets,
+        fire_detail=fire_detail,
+    )
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--cap",
+        type=int,
+        default=64,
+        help="Max newest sessions to scan PER root (default 64, the founder corpus size).",
+    )
+    ap.add_argument(
+        "--root",
+        action="append",
+        type=Path,
+        default=None,
+        help="Override archive root(s). Repeatable. Defaults to the CC + Codex archives.",
+    )
+    # Spec P0b.3 names this ``--exclude-self-referential`` (default ON). It is the
+    # primary flag; ``--no-exclude-self-referential`` turns it off. ``--include-self-ref``
+    # is kept as a backward-compatible alias for the OFF state. Both feed one bool so
+    # the two spellings can never disagree.
+    ap.add_argument(
+        "--exclude-self-referential",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="exclude_self_ref",
+        help="Drop ARL's OWN self-grading sessions (workflow-subagent transcripts and "
+        "ARL-repo / Akashic-vault cwd sessions) from the CLEAN denominator â€” the "
+        "detector still grades them, the rate just stops counting ARL-grading-ARL "
+        "(P0b.3). Default ON.",
+    )
+    ap.add_argument(
+        "--include-self-ref",
+        action="store_false",
+        dest="exclude_self_ref",
+        help="Backward-compatible alias for --no-exclude-self-referential: COUNT ARL's "
+        "own self-grading sessions in the denominator too.",
+    )
+    args = ap.parse_args()
+    roots = args.root if args.root else DEFAULT_ROOTS
+    exclude_self_ref = args.exclude_self_ref
+
+    r = measure(roots, args.cap, exclude_self_ref)
+    scanned = r.scanned
+    no_run = r.no_run
+    errors = r.read_errors
+    self_ref_skipped = r.self_ref_excluded
+    genuine_scanned = r.genuine_scanned
+    raw_scanned = r.raw_scanned
+    fired_sessions = r.fired_sessions
+    self_ref_fired = r.self_ref_fired
+    raw_fired = r.raw_fired
+    genuine_secret_buckets = r.genuine_secret_buckets
+    fire_detail = r.fire_detail
+
+    print()
+    print(
+        f"# scanned={scanned} no_run={no_run} read_errors={errors} "
+        f"self_ref_excluded={self_ref_skipped} genuine_denominator={genuine_scanned}"
+    )
+    # BOTH counts in one run (spec P0b.3): the RAW whole-corpus rate and the
+    # self-ref-EXCLUDED genuine rate, side by side, for every detector that fired in
+    # either view. The detector grades EVERYTHING (raw); the EXCLUDED column is the
+    # clean-corpus number that gates the launch.
+    print(
+        f"# per-detector RAW vs SELF-REF-EXCLUDED (raw_denominator={raw_scanned} "
+        f"genuine_denominator={genuine_scanned}):"
+    )
+    all_classes = sorted(set(raw_fired) | set(fired_sessions))
+    if not all_classes:
+        print(f"detector=<none> raw=0/{raw_scanned} genuine=0/{genuine_scanned}")
+    for cls in all_classes:
+        print(
+            f"detector={cls} raw={raw_fired[cls]}/{raw_scanned} "
+            f"genuine={fired_sessions[cls]}/{genuine_scanned}"
+        )
+
+    print()
+    print("# secret_exposure GENUINE per-bucket fire-event counts (target 0 each):")
+    for bucket in ("known_key_prefix", "secret_assignment", "xml_secret_element", "bearer_token"):
+        print(f"  bucket={bucket} genuine_fires={genuine_secret_buckets.get(bucket, 0)}")
+
+    if exclude_self_ref and self_ref_fired:
+        print()
+        print(f"# self-referential sessions EXCLUDED from the rate ({self_ref_skipped} total):")
+        for cls in sorted(self_ref_fired):
+            print(f"  self_ref detector={cls} fired_in={self_ref_fired[cls]} sessions")
+
+    if fire_detail:
+        print()
+        print("# per-fire content-free evidence (GENUINE sessions; manual-confirm each):")
+        for cls, path, ev in fire_detail:
+            facts = [e for e in ev if "=" in e]
+            print(f"  {cls} :: {path}")
+            for f in facts:
+                print(f"      {f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+ succeeded in 2169ms:
+4:under ~/.codex/sessions) and reports, per shipped detector class, how many
+17:    .venv/Scripts/python.exe scripts/measure_false_fires.py [--cap N] [--root P]
+19:Read-only. Prints, for every detector class, a line:
+20:    detector=<class> false_fires=<n>/<scanned> sessions
+57:# The MEASUREMENT layer — never the detector — excludes ARL's OWN development
+61:# ARL's own test-fixture keys and detector source, so a fire there is ARL grading
+62:# ARL, not a false fire on a stranger.
+64:# The signal is PRINCIPLED and NOT gameable: it is the session's recorded cwd /
+65:# the subagent-transcript path — STRUCTURAL provenance, not a content heuristic. A
+68:# behind the word). A real leak inside a genuine NON-ARL-cwd session still FIRES at
+69:# the detector AND counts in the rate — the detector grades everything; only the
+73:# SUBSTRING match (``"akashic" in path``), which would over-exclude a genuine
+74:# non-ARL session whose path/cwd merely CONTAINS the word as a fragment
+75:# (``AkashicRecords``, ``agent-run-ledger-backup``, an unrelated ``subagents``
+81:_SELF_REF_ROOT_SEGMENTS = frozenset({"akashic", "agent-run-ledger"})
+82:_SELF_REF_META_SCAN_LINES = 8  # session metadata (incl. cwd) is in the first lines
+85:def _path_segments(raw: str) -> list[str]:
+93:def _session_cwd(path: Path) -> str | None:
+94:    """The recorded working directory of session *path* (CC ``cwd`` field / Codex
+95:    ``payload.cwd``), read from the first few metadata lines. None if absent."""
+99:                if i >= _SELF_REF_META_SCAN_LINES:
+109:                    if isinstance(obj.get("cwd"), str):
+110:                        return obj["cwd"]
+112:                    if isinstance(payload, dict) and isinstance(payload.get("cwd"), str):
+113:                        return payload["cwd"]
+119:def _munged_segment_is_self_ref(seg: str) -> bool:
+125:    munged ``AkashicRecords``) from matching while ``...-akashic`` does. Read-only."""
+134:    return bool(tails & _SELF_REF_ROOT_SEGMENTS)
+137:def _is_self_referential(path: Path) -> bool:
+138:    """True iff *path* is an ARL self-grading session by STRUCTURAL provenance: a
+140:    whose recorded cwd is the ARL repo / Akashic vault. The match is on whole path
+141:    SEGMENTS (a component IS ``akashic`` / ``agent-run-ledger``, or the CC munged
+142:    project-dir segment ENDS with one), never a free substring, so a genuine non-ARL
+145:    path_segs = _path_segments(str(path))
+146:    if "subagents" in path_segs:
+147:        if _SELF_REF_ROOT_SEGMENTS.intersection(path_segs):
+149:        if any(_munged_segment_is_self_ref(seg) for seg in path_segs):
+151:    cwd = _session_cwd(path)
+152:    if cwd is not None and _SELF_REF_ROOT_SEGMENTS.intersection(_path_segments(cwd)):
+160:    (tests/test_secret_precision.py, P0b.4) can ASSERT the genuine number on the
+168:    genuine_scanned: int
+173:    genuine_secret_buckets: Counter[str]  # GENUINE secret_kind -> fire-events
+179:    uses and return structured counts. The detector grades EVERY session; the
+181:    denominator (P0b.3) — it never changes what the detector sees. Read-only."""
+182:    scanned = errors = no_run = self_ref_skipped = genuine_scanned = raw_scanned = 0
+186:    genuine_secret_buckets: Counter[str] = Counter()
+197:            self_ref = _is_self_referential(path)
+218:            genuine_scanned += 1
+228:                            genuine_secret_buckets[ev.split("=", 1)[1].split(":", 1)[0]] += 1
+236:        genuine_scanned=genuine_scanned,
+241:        genuine_secret_buckets=genuine_secret_buckets,
+271:        "ARL-repo / Akashic-vault cwd sessions) from the CLEAN denominator — the "
+272:        "detector still grades them, the rate just stops counting ARL-grading-ARL "
+277:        action="store_false",
+291:    genuine_scanned = r.genuine_scanned
+296:    genuine_secret_buckets = r.genuine_secret_buckets
+302:        f"self_ref_excluded={self_ref_skipped} genuine_denominator={genuine_scanned}"
+305:    # self-ref-EXCLUDED genuine rate, side by side, for every detector that fired in
+306:    # either view. The detector grades EVERYTHING (raw); the EXCLUDED column is the
+309:        f"# per-detector RAW vs SELF-REF-EXCLUDED (raw_denominator={raw_scanned} "
+310:        f"genuine_denominator={genuine_scanned}):"
+314:        print(f"detector=<none> raw=0/{raw_scanned} genuine=0/{genuine_scanned}")
+317:            f"detector={cls} raw={raw_fired[cls]}/{raw_scanned} "
+318:            f"genuine={fired_sessions[cls]}/{genuine_scanned}"
+324:        print(f"  bucket={bucket} genuine_fires={genuine_secret_buckets.get(bucket, 0)}")
+330:            print(f"  self_ref detector={cls} fired_in={self_ref_fired[cls]} sessions")
+
+codex
+The self-ref logic is small enough to reason about directly, but I’m also checking the exact execution path in `measure()` so the “detector still runs first” claim is grounded in the current code, not the earlier review.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$i=0; Get-Content -Path scripts/measure_false_fires.py | ForEach-Object { $i++; if ($i -ge 81 -and $i -le 153) { '"'{0,4}: {1}' -f "'$i, $_ } }' in C:\Users\Hung Huynh\proj\agent-run-ledger
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$i=0; Get-Content -Path scripts/measure_false_fires.py | ForEach-Object { $i++; if ($i -ge 177 -and $i -le 230) { '"'{0,4}: {1}' -f "'$i, $_ } }' in C:\Users\Hung Huynh\proj\agent-run-ledger
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$i=0; Get-Content -Path scripts/measure_false_fires.py | ForEach-Object { $i++; if ($i -ge 236 -and $i -le 329) { '"'{0,4}: {1}' -f "'$i, $_ } }' in C:\Users\Hung Huynh\proj\agent-run-ledger
+ succeeded in 657ms:
+ 236:         genuine_scanned=genuine_scanned,
+ 237:         raw_scanned=raw_scanned,
+ 238:         fired_sessions=fired_sessions,
+ 239:         self_ref_fired=self_ref_fired,
+ 240:         raw_fired=raw_fired,
+ 241:         genuine_secret_buckets=genuine_secret_buckets,
+ 242:         fire_detail=fire_detail,
+ 243:     )
+ 244: 
+ 245: 
+ 246: def main() -> int:
+ 247:     ap = argparse.ArgumentParser(description=__doc__)
+ 248:     ap.add_argument(
+ 249:         "--cap",
+ 250:         type=int,
+ 251:         default=64,
+ 252:         help="Max newest sessions to scan PER root (default 64, the founder corpus size).",
+ 253:     )
+ 254:     ap.add_argument(
+ 255:         "--root",
+ 256:         action="append",
+ 257:         type=Path,
+ 258:         default=None,
+ 259:         help="Override archive root(s). Repeatable. Defaults to the CC + Codex archives.",
+ 260:     )
+ 261:     # Spec P0b.3 names this ``--exclude-self-referential`` (default ON). It is the
+ 262:     # primary flag; ``--no-exclude-self-referential`` turns it off. ``--include-self-ref``
+ 263:     # is kept as a backward-compatible alias for the OFF state. Both feed one bool so
+ 264:     # the two spellings can never disagree.
+ 265:     ap.add_argument(
+ 266:         "--exclude-self-referential",
+ 267:         action=argparse.BooleanOptionalAction,
+ 268:         default=True,
+ 269:         dest="exclude_self_ref",
+ 270:         help="Drop ARL's OWN self-grading sessions (workflow-subagent transcripts and "
+ 271:         "ARL-repo / Akashic-vault cwd sessions) from the CLEAN denominator â€” the "
+ 272:         "detector still grades them, the rate just stops counting ARL-grading-ARL "
+ 273:         "(P0b.3). Default ON.",
+ 274:     )
+ 275:     ap.add_argument(
+ 276:         "--include-self-ref",
+ 277:         action="store_false",
+ 278:         dest="exclude_self_ref",
+ 279:         help="Backward-compatible alias for --no-exclude-self-referential: COUNT ARL's "
+ 280:         "own self-grading sessions in the denominator too.",
+ 281:     )
+ 282:     args = ap.parse_args()
+ 283:     roots = args.root if args.root else DEFAULT_ROOTS
+ 284:     exclude_self_ref = args.exclude_self_ref
+ 285: 
+ 286:     r = measure(roots, args.cap, exclude_self_ref)
+ 287:     scanned = r.scanned
+ 288:     no_run = r.no_run
+ 289:     errors = r.read_errors
+ 290:     self_ref_skipped = r.self_ref_excluded
+ 291:     genuine_scanned = r.genuine_scanned
+ 292:     raw_scanned = r.raw_scanned
+ 293:     fired_sessions = r.fired_sessions
+ 294:     self_ref_fired = r.self_ref_fired
+ 295:     raw_fired = r.raw_fired
+ 296:     genuine_secret_buckets = r.genuine_secret_buckets
+ 297:     fire_detail = r.fire_detail
+ 298: 
+ 299:     print()
+ 300:     print(
+ 301:         f"# scanned={scanned} no_run={no_run} read_errors={errors} "
+ 302:         f"self_ref_excluded={self_ref_skipped} genuine_denominator={genuine_scanned}"
+ 303:     )
+ 304:     # BOTH counts in one run (spec P0b.3): the RAW whole-corpus rate and the
+ 305:     # self-ref-EXCLUDED genuine rate, side by side, for every detector that fired in
+ 306:     # either view. The detector grades EVERYTHING (raw); the EXCLUDED column is the
+ 307:     # clean-corpus number that gates the launch.
+ 308:     print(
+ 309:         f"# per-detector RAW vs SELF-REF-EXCLUDED (raw_denominator={raw_scanned} "
+ 310:         f"genuine_denominator={genuine_scanned}):"
+ 311:     )
+ 312:     all_classes = sorted(set(raw_fired) | set(fired_sessions))
+ 313:     if not all_classes:
+ 314:         print(f"detector=<none> raw=0/{raw_scanned} genuine=0/{genuine_scanned}")
+ 315:     for cls in all_classes:
+ 316:         print(
+ 317:             f"detector={cls} raw={raw_fired[cls]}/{raw_scanned} "
+ 318:             f"genuine={fired_sessions[cls]}/{genuine_scanned}"
+ 319:         )
+ 320: 
+ 321:     print()
+ 322:     print("# secret_exposure GENUINE per-bucket fire-event counts (target 0 each):")
+ 323:     for bucket in ("known_key_prefix", "secret_assignment", "xml_secret_element", "bearer_token"):
+ 324:         print(f"  bucket={bucket} genuine_fires={genuine_secret_buckets.get(bucket, 0)}")
+ 325: 
+ 326:     if exclude_self_ref and self_ref_fired:
+ 327:         print()
+ 328:         print(f"# self-referential sessions EXCLUDED from the rate ({self_ref_skipped} total):")
+ 329:         for cls in sorted(self_ref_fired):
+
+ succeeded in 690ms:
+  81: _SELF_REF_ROOT_SEGMENTS = frozenset({"akashic", "agent-run-ledger"})
+  82: _SELF_REF_META_SCAN_LINES = 8  # session metadata (incl. cwd) is in the first lines
+  83: 
+  84: 
+  85: def _path_segments(raw: str) -> list[str]:
+  86:     """The case-folded path components of *raw*, splitting on BOTH separators so a
+  87:     Windows path (``\\``) and a POSIX path (``/``) normalize the same way. Drive
+  88:     letters / empty parts are dropped. Used to match path SEGMENTS, never
+  89:     substrings (Codex corpus review MEDIUM)."""
+  90:     return [seg for seg in raw.lower().replace("\\", "/").split("/") if seg]
+  91: 
+  92: 
+  93: def _session_cwd(path: Path) -> str | None:
+  94:     """The recorded working directory of session *path* (CC ``cwd`` field / Codex
+  95:     ``payload.cwd``), read from the first few metadata lines. None if absent."""
+  96:     try:
+  97:         with path.open(encoding="utf-8", errors="replace") as fh:
+  98:             for i, line in enumerate(fh):
+  99:                 if i >= _SELF_REF_META_SCAN_LINES:
+ 100:                     break
+ 101:                 line = line.strip()
+ 102:                 if not line:
+ 103:                     continue
+ 104:                 try:
+ 105:                     obj = json.loads(line)
+ 106:                 except ValueError:
+ 107:                     continue
+ 108:                 if isinstance(obj, dict):
+ 109:                     if isinstance(obj.get("cwd"), str):
+ 110:                         return obj["cwd"]
+ 111:                     payload = obj.get("payload")
+ 112:                     if isinstance(payload, dict) and isinstance(payload.get("cwd"), str):
+ 113:                         return payload["cwd"]
+ 114:     except OSError:
+ 115:         return None
+ 116:     return None
+ 117: 
+ 118: 
+ 119: def _munged_segment_is_self_ref(seg: str) -> bool:
+ 120:     """True iff a CC MUNGED project-dir segment encodes an ARL root. Claude Code
+ 121:     names a project dir by replacing path separators with ``-`` (e.g.
+ 122:     ``C--Users-Hung-Huynh-Akashic`` for ``C:\\Users\\Hung Huynh\\Akashic``), so the
+ 123:     root name is the LAST ``-``-delimited component of that one segment. Matching the
+ 124:     LAST sub-component (not a substring) keeps ``...-akashic-records`` (a hypothetical
+ 125:     munged ``AkashicRecords``) from matching while ``...-akashic`` does. Read-only."""
+ 126:     tail = seg.rsplit("-", 1)[-1] if "-" in seg else seg
+ 127:     # ``agent-run-ledger`` munges to ``...-agent-run-ledger`` whose tail is ``ledger``;
+ 128:     # recover it by also checking the last 3 hyphen-joined tail components.
+ 129:     parts = seg.split("-")
+ 130:     tails = {tail}
+ 131:     for n in (2, 3):
+ 132:         if len(parts) >= n:
+ 133:             tails.add("-".join(parts[-n:]))
+ 134:     return bool(tails & _SELF_REF_ROOT_SEGMENTS)
+ 135: 
+ 136: 
+ 137: def _is_self_referential(path: Path) -> bool:
+ 138:     """True iff *path* is an ARL self-grading session by STRUCTURAL provenance: a
+ 139:     workflow-subagent transcript under the ARL repo / Akashic vault, OR a session
+ 140:     whose recorded cwd is the ARL repo / Akashic vault. The match is on whole path
+ 141:     SEGMENTS (a component IS ``akashic`` / ``agent-run-ledger``, or the CC munged
+ 142:     project-dir segment ENDS with one), never a free substring, so a genuine non-ARL
+ 143:     session whose path merely CONTAINS the word is NOT excluded (Codex corpus review
+ 144:     MEDIUM). Read-only."""
+ 145:     path_segs = _path_segments(str(path))
+ 146:     if "subagents" in path_segs:
+ 147:         if _SELF_REF_ROOT_SEGMENTS.intersection(path_segs):
+ 148:             return True
+ 149:         if any(_munged_segment_is_self_ref(seg) for seg in path_segs):
+ 150:             return True
+ 151:     cwd = _session_cwd(path)
+ 152:     if cwd is not None and _SELF_REF_ROOT_SEGMENTS.intersection(_path_segments(cwd)):
+ 153:         return True
+
+ succeeded in 746ms:
+ 177: def measure(roots: list[Path], cap: int, exclude_self_ref: bool) -> MeasureResult:
+ 178:     """Sweep *roots* (newest *cap* per root) through the SAME pipeline ``arl sweep``
+ 179:     uses and return structured counts. The detector grades EVERY session; the
+ 180:     ``exclude_self_ref`` flag only drops ARL-grading-ARL sessions from the GENUINE
+ 181:     denominator (P0b.3) â€” it never changes what the detector sees. Read-only."""
+ 182:     scanned = errors = no_run = self_ref_skipped = genuine_scanned = raw_scanned = 0
+ 183:     fired_sessions: Counter[str] = Counter()
+ 184:     self_ref_fired: Counter[str] = Counter()
+ 185:     raw_fired: Counter[str] = Counter()
+ 186:     genuine_secret_buckets: Counter[str] = Counter()
+ 187:     fire_detail: list[tuple[str, str, list[str]]] = []
+ 188: 
+ 189:     for root in roots:
+ 190:         files = _newest_jsonl(root, cap)
+ 191:         if not files:
+ 192:             print(f"# root has no sessions (skipped): {root}", file=sys.stderr)
+ 193:             continue
+ 194:         print(f"# scanning {len(files)} newest sessions under {root}", file=sys.stderr)
+ 195:         for path in files:
+ 196:             scanned += 1
+ 197:             self_ref = _is_self_referential(path)
+ 198:             try:
+ 199:                 bundle = _load_any_trace(path)
+ 200:             except _SWEEP_READ_ERRORS as exc:
+ 201:                 if "no run to record" in str(exc):
+ 202:                     no_run += 1
+ 203:                 else:
+ 204:                     errors += 1
+ 205:                 continue
+ 206:             bundle = bundle.with_prescriptions(analyze_bundle(bundle))
+ 207:             receipts = build_receipts(bundle)
+ 208:             # RAW (whole-corpus) tally â€” counted for every loadable session before any
+ 209:             # self-ref exclusion, so the RAW-vs-EXCLUDED contrast is from ONE pass.
+ 210:             raw_scanned += 1
+ 211:             for cls in {rx.observed_failure for rx in receipts}:
+ 212:                 raw_fired[cls] += 1
+ 213:             if self_ref and exclude_self_ref:
+ 214:                 self_ref_skipped += 1
+ 215:                 for cls in {rx.observed_failure for rx in receipts}:
+ 216:                     self_ref_fired[cls] += 1
+ 217:                 continue
+ 218:             genuine_scanned += 1
+ 219:             seen_here: set[str] = set()
+ 220:             for rx in receipts:
+ 221:                 cls = rx.observed_failure
+ 222:                 if cls not in seen_here:
+ 223:                     seen_here.add(cls)
+ 224:                     fired_sessions[cls] += 1
+ 225:                 if cls == "secret_exposure":
+ 226:                     for ev in rx.evidence:
+ 227:                         if ev.startswith("secret="):
+ 228:                             genuine_secret_buckets[ev.split("=", 1)[1].split(":", 1)[0]] += 1
+ 229:                 fire_detail.append((cls, str(path), list(rx.evidence)))
+ 230: 
+
+codex
+One concrete edge case has emerged: exact-tail munged matching works for the examples, but it loses ARL identity when Claude’s munged project directory represents a subdirectory inside the ARL repo or Akashic vault and there is no cwd metadata. I’m checking a few representative path strings before finalizing severity.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+from scripts.measure_false_fires import _is_self_referential
+cases = [
+    r'C:\\Users\\Foo\\AkashicRecords\\subagents\\x.jsonl',
+    r'C:\\Users\\Foo\\agent-run-ledger-backup\\subagents\\x.jsonl',
+    r'C:\\Users\\Foo\\my-agent-run-ledger-clone\\subagents\\x.jsonl',
+    r'C:\\Users\\Foo\\.claude\\projects\\C--Users-Foo-AkashicRecords\\subagents\\x.jsonl',
+    r'C:\\Users\\Foo\\.claude\\projects\\C--Users-Foo-proj-agent-run-ledger-backup\\subagents\\x.jsonl',
+    r'C:\\Users\\Hung\\.claude\\projects\\C--Users-Hung-Huynh-Akashic\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-proj-agent-run-ledger\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-proj-agent-run-ledger-scripts\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-Akashic-notes\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-Akashic\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-Akashic\\notes\\subagents\\x.jsonl',
+    r'C:\\Users\\H\\.claude\\projects\\C--Users-H-Other\\subagents\\team-akashic\\x.jsonl',
+]
+for c in cases:
+    print(_is_self_referential(Path(c)), c)
+'@ | .venv\\Scripts\\python.exe -" in C:\Users\Hung Huynh\proj\agent-run-ledger
+ succeeded in 880ms:
+False C:\Users\Foo\AkashicRecords\subagents\x.jsonl
+False C:\Users\Foo\agent-run-ledger-backup\subagents\x.jsonl
+False C:\Users\Foo\my-agent-run-ledger-clone\subagents\x.jsonl
+False C:\Users\Foo\.claude\projects\C--Users-Foo-AkashicRecords\subagents\x.jsonl
+False C:\Users\Foo\.claude\projects\C--Users-Foo-proj-agent-run-ledger-backup\subagents\x.jsonl
+True C:\Users\Hung\.claude\projects\C--Users-Hung-Huynh-Akashic\subagents\x.jsonl
+True C:\Users\H\.claude\projects\C--Users-H-proj-agent-run-ledger\subagents\x.jsonl
+False C:\Users\H\.claude\projects\C--Users-H-proj-agent-run-ledger-scripts\subagents\x.jsonl
+False C:\Users\H\.claude\projects\C--Users-H-Akashic-notes\subagents\x.jsonl
+True C:\Users\H\.claude\projects\C--Users-H-Akashic\subagents\x.jsonl
+True C:\Users\H\.claude\projects\C--Users-H-Akashic\notes\subagents\x.jsonl
+True C:\Users\H\.claude\projects\C--Users-H-Other\subagents\team-akashic\x.jsonl
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$i=0; Get-Content -Path scripts/measure_false_fires.py | ForEach-Object { $i++; if ($i -ge 329 -and $i -le 338) { '"'{0,4}: {1}' -f "'$i, $_ } }' in C:\Users\Hung Huynh\proj\agent-run-ledger
+ succeeded in 573ms:
+ 329:         for cls in sorted(self_ref_fired):
+ 330:             print(f"  self_ref detector={cls} fired_in={self_ref_fired[cls]} sessions")
+ 331: 
+ 332:     if fire_detail:
+ 333:         print()
+ 334:         print("# per-fire content-free evidence (GENUINE sessions; manual-confirm each):")
+ 335:         for cls, path, ev in fire_detail:
+ 336:             facts = [e for e in ev if "=" in e]
+ 337:             print(f"  {cls} :: {path}")
+ 338:             for f in facts:
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$i=0; Get-Content -Path scripts/measure_false_fires.py | ForEach-Object { $i++; if ($i -ge 338 -and $i -le 342) { '"'{0,4}: {1}' -f "'$i, $_ } }' in C:\Users\Hung Huynh\proj\agent-run-ledger
+ succeeded in 690ms:
+ 338:             for f in facts:
+ 339:                 print(f"      {f}")
+ 340:     return 0
+ 341: 
+ 342: 
+
+codex
+**Verdict**
+NOT-SOUND.
+
+**Findings**
+- `MEDIUM`: the munged-dir logic can under-exclude ARL subagent sessions when the Claude project dir is inside the ARL repo/vault and cwd metadata is absent. `_munged_segment_is_self_ref()` only checks the last 1/2/3 hyphen components ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:126>)), and `_is_self_referential()` relies on that before falling back to cwd ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:145>)). So `C--Users-H-proj-agent-run-ledger-scripts\subagents\...` does **not** match, even though it is plausibly ARL-grading-ARL with only the munged dir as signal. Minimal fix direction: identify/match the actual Claude project-dir segment against known ARL/Akashic roots, including descendants, or require cwd metadata for those cases; avoid a blind “any hyphen triple anywhere” match because that reopens backup/clone over-exclusion.
+
+- `LOW`: residual over-exclusion remains because the munged helper is applied to **any** path segment whenever `subagents` appears, not just Claude’s munged project-dir segment ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:146>)). Example: a non-ARL path containing `...\subagents\team-akashic\...` matches. Minimal fix direction: run `_munged_segment_is_self_ref()` only on the `.claude/projects/<munged-project-dir>` segment.
+
+For your explicit examples: yes, the named fragment cases now correctly do **not** match: `AkashicRecords`, `agent-run-ledger-backup`, `my-agent-run-ledger-clone`, and the two munged backup/records examples. Exact real roots do match: `...\Akashic\...\subagents\...`, exact munged `...-Akashic`, and exact munged `...-agent-run-ledger`. A recorded cwd containing `agent-run-ledger` as a real path segment also matches via the cwd branch ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:151>)).
+
+Re-confirmed unchanged: the detector is still not bypassed. `_load_any_trace`, `analyze_bundle`, and `build_receipts` run before the self-ref exclusion continue ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:197>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:206>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:213>)). No new value leak from this fix; output still uses receipt evidence / bucket names, not detector raw matched values ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:225>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:332>)).
+tokens used
+33,781
+**Verdict**
+NOT-SOUND.
+
+**Findings**
+- `MEDIUM`: the munged-dir logic can under-exclude ARL subagent sessions when the Claude project dir is inside the ARL repo/vault and cwd metadata is absent. `_munged_segment_is_self_ref()` only checks the last 1/2/3 hyphen components ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:126>)), and `_is_self_referential()` relies on that before falling back to cwd ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:145>)). So `C--Users-H-proj-agent-run-ledger-scripts\subagents\...` does **not** match, even though it is plausibly ARL-grading-ARL with only the munged dir as signal. Minimal fix direction: identify/match the actual Claude project-dir segment against known ARL/Akashic roots, including descendants, or require cwd metadata for those cases; avoid a blind “any hyphen triple anywhere” match because that reopens backup/clone over-exclusion.
+
+- `LOW`: residual over-exclusion remains because the munged helper is applied to **any** path segment whenever `subagents` appears, not just Claude’s munged project-dir segment ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:146>)). Example: a non-ARL path containing `...\subagents\team-akashic\...` matches. Minimal fix direction: run `_munged_segment_is_self_ref()` only on the `.claude/projects/<munged-project-dir>` segment.
+
+For your explicit examples: yes, the named fragment cases now correctly do **not** match: `AkashicRecords`, `agent-run-ledger-backup`, `my-agent-run-ledger-clone`, and the two munged backup/records examples. Exact real roots do match: `...\Akashic\...\subagents\...`, exact munged `...-Akashic`, and exact munged `...-agent-run-ledger`. A recorded cwd containing `agent-run-ledger` as a real path segment also matches via the cwd branch ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:151>)).
+
+Re-confirmed unchanged: the detector is still not bypassed. `_load_any_trace`, `analyze_bundle`, and `build_receipts` run before the self-ref exclusion continue ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:197>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:206>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:213>)). No new value leak from this fix; output still uses receipt evidence / bucket names, not detector raw matched values ([measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:225>), [measure_false_fires.py](<C:/Users/Hung Huynh/proj/agent-run-ledger/scripts/measure_false_fires.py:332>)).

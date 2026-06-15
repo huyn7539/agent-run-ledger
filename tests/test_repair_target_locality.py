@@ -53,9 +53,17 @@ def test_raw_content_repair_keys_are_a_closed_known_set() -> None:
     fact/number (no action)."""
     assert _RAW_CONTENT_REPAIR_KEYS <= _ALLOWED_METADATA_KEYS
     # The allowlist's known non-content keys: bounded facts (bool/number/label).
+    # Task 62 added closed-vocabulary LABEL facts (env_error_signature,
+    # dispatch_kind clamped to a fixed vocab; expected_model clamped to a model-id
+    # charset) — all bounded, none raw content.
     known_non_content = _BOOLEAN_FACT_KEYS | {
         "cost_usd", "input_tokens", "output_tokens", "total_tokens", "max_tokens",
         "retry_count", "model", "severity", "step_type", "usage",
+        "env_error_signature", "dispatch_kind", "expected_model",
+        # Task 62 Phase 2b: closed-grammar secret-exposure facts (kind/bucket/
+        # carrier clamped to fixed vocabs, line is an int) — bounded, ZERO chars of
+        # the matched value (kill criterion 3). No raw content.
+        "secret_kind", "secret_length_bucket", "secret_carrier", "secret_line",
     }
     unclassified = _ALLOWED_METADATA_KEYS - _RAW_CONTENT_REPAIR_KEYS - known_non_content
     assert not unclassified, (
